@@ -1,5 +1,6 @@
 """Factory function to get the appropriate graph client based on the graph type."""
 
+import asyncio
 import inspect
 import os
 from numbers import Number
@@ -8,7 +9,10 @@ from cognee.infrastructure.databases.check_database_location import (
     ensure_database_location_allowed,
 )
 from cognee.infrastructure.databases.dataset_queue.pinning import dataset_queue_pin_predicate
-from cognee.infrastructure.databases.utils.closing_lru_cache import closing_lru_cache
+from cognee.infrastructure.databases.utils.closing_lru_cache import (
+    ExclusiveResourceBusyError,
+    closing_lru_cache,
+)
 from cognee.infrastructure.databases.utils.engine_cache_ops import EngineCacheOps
 from cognee.shared.logging_utils import get_logger
 from cognee.shared.lru_cache import DATABASE_MAX_LRU_CACHE_SIZE
@@ -19,6 +23,10 @@ from .kuzu.adapter import DEFAULT_KUZU_BUFFER_POOL_SIZE, DEFAULT_KUZU_MAX_DB_SIZ
 from .supported_databases import supported_databases
 
 logger = get_logger("GraphEngine")
+
+# Attempts to take a use lease on a freshly resolved engine; each failure
+# means it was evicted in between.
+_LEASE_ATTEMPTS = 5
 
 
 def _normalize_graph_database_provider(provider: str) -> str:
@@ -84,22 +92,26 @@ class _GraphEngineHandle:
     tracks which engine proxy was last initialized and re-runs the idempotent
     schema setup when the underlying engine changes.
 
-    Known limitation (subprocess + exclusive file lock, e.g. Ladybug): the cache
-    leases a single shared proxy per entry, so two concurrently-held handles for
-    the same DB path pin the *same* proxy. If that entry is evicted while an
-    idle second handle keeps holding the proxy, the old worker's close stays
-    deferred (it does not release the file lock) until that holder lets go or
-    is garbage-collected. Creators for the same path deliberately do NOT wait
-    for such a deferred close — an idle holder can pin it indefinitely, and
-    waiting on it from a handle's own re-resolution self-deadlocks (this hung
-    CI) — so a fresh engine relies on the worker's open-retry
-    (``SUBPROCESS_OPEN_LOCK_RETRIES``) for the overlap. Once a close is
-    actually in flight, creators wait for it deterministically; the primary
-    multi-tenant teardown path (``dataset_queue._evict_subprocess_engines``)
-    routes through plain cache eviction, so its closes register here too.
+    Subprocess engines with an exclusive file lock (Ladybug): the cache leases
+    a single shared proxy per entry, so two concurrently-held handles for the
+    same DB path pin the *same* proxy. An idle handle does not keep an evicted
+    worker alive: the cache closes it as soon as no call is in flight, every
+    handle sees a stale pin and re-resolves, and the creator waits for the
+    close through the pending-close registry. The cache keys such engines by
+    their canonical path (``_graph_writer_resource``), so one path has one
+    worker however it is spelled or tuned, and opens it off the event loop.
+
+    Compatibility: the synchronous ``create_graph_engine`` (and a handle's
+    non-coroutine attribute access) called on a running event loop no longer
+    opens a database whose previous worker is still closing or being opened
+    elsewhere; it raises ``ExclusiveResourceBusyError`` at once instead of
+    stalling the loop on the worker's open-retry. Coroutine methods on the
+    handle, ``get_graph_engine()`` and ``acreate_graph_engine()`` wait for
+    the previous worker, as does the synchronous API from a thread with no
+    running loop.
     """
 
-    __slots__ = ("_config", "_last_initialized_id", "_pinned")
+    __slots__ = ("_config", "_engine_class", "_last_initialized_id", "_pinned")
 
     def __init__(self, config: dict):
         object.__setattr__(self, "_config", config)
@@ -110,6 +122,15 @@ class _GraphEngineHandle:
         # live cache entry (see ``_pin_is_live``) so prune/delete eviction still
         # recovers a fresh engine instead of keeping an evicted DB worker alive.
         object.__setattr__(self, "_pinned", None)
+        # Class of the engine this handle last resolved. It outlives the pin,
+        # so the handle can still tell a coroutine method from a plain
+        # attribute while the engine is closed or being reopened.
+        object.__setattr__(self, "_engine_class", None)
+
+    def _pin(self, engine):
+        object.__setattr__(self, "_pinned", engine)
+        object.__setattr__(self, "_engine_class", engine.__class__)
+        return engine
 
     @staticmethod
     def _pin_is_live(engine) -> bool:
@@ -157,9 +178,7 @@ class _GraphEngineHandle:
         if pinned is not None:
             self._release_stale_pin(pinned)
             pinned = None
-        engine = create_graph_engine(**self._config)
-        object.__setattr__(self, "_pinned", engine)
-        return engine
+        return self._pin(create_graph_engine(**self._config))
 
     async def _aengine(self):
         """Async resolution used at initialization. Goes through the cache's
@@ -171,22 +190,75 @@ class _GraphEngineHandle:
         if pinned is not None:
             self._release_stale_pin(pinned)
             pinned = None
-        engine = await acreate_graph_engine(**self._config)
-        object.__setattr__(self, "_pinned", engine)
-        return engine
+        return self._pin(await acreate_graph_engine(**self._config))
+
+    async def _alease(self):
+        """Resolve the engine and hold it for one operation.
+
+        Returns ``(engine, lease)``. The lease is taken only while the engine
+        is still the live cached value, so an eviction that lands between
+        resolving and using it shows up here, as a retry, instead of as a
+        call on a closed adapter. ``lease`` is ``None`` for an engine that is
+        not leased by the cache.
+
+        A subprocess engine that could not be leased was closed by the cache
+        every time it was resolved; using it anyway would be a call on a dead
+        worker, so that fails busy and the caller may retry."""
+        engine = None
+        for _ in range(_LEASE_ATTEMPTS):
+            engine = await self._aengine()
+            use = getattr(engine, "_leased_use", None)
+            if use is None:
+                return engine, None
+            lease = use()
+            if lease is not None:
+                return engine, lease
+        if getattr(engine, "_subprocess_mode", False):
+            raise ExclusiveResourceBusyError(
+                f"Graph engine was evicted {_LEASE_ATTEMPTS} times before it could be used"
+            )
+        return engine, None
 
     async def _ensure_initialized(self):
-        engine = await self._aengine()
-        engine_id = id(engine)
-        if engine_id != self._last_initialized_id and hasattr(engine, "initialize"):
-            await engine.initialize()
-        object.__setattr__(self, "_last_initialized_id", engine_id)
+        engine, lease = await self._alease()
+        try:
+            engine_id = id(engine)
+            if engine_id != self._last_initialized_id and hasattr(engine, "initialize"):
+                await engine.initialize()
+            object.__setattr__(self, "_last_initialized_id", engine_id)
+        finally:
+            if lease is not None:
+                lease.release()
 
     @property
     def __class__(self):
-        return self._engine().__class__
+        # Asking for the class must not reopen the database on the caller's
+        # thread once the handle has resolved an engine.
+        return self._engine_class or self._engine().__class__
 
     def __getattr__(self, name):
+        engine_class = self._engine_class
+        if engine_class is not None and inspect.iscoroutinefunction(
+            getattr(engine_class, name, None)
+        ):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                # Resolve at call time, on the async path: if the engine was
+                # evicted since this handle last used it, the reopen waits for
+                # the old worker to exit and runs off the event loop, and the
+                # call holds the engine so it cannot be closed underneath it.
+                async def call_with_live_engine(*args, **kwargs):
+                    engine, lease = await self._alease()
+                    try:
+                        return await getattr(engine, name)(*args, **kwargs)
+                    finally:
+                        if lease is not None:
+                            lease.release()
+
+                return call_with_live_engine
         return getattr(self._engine(), name)
 
     def __repr__(self):
@@ -201,6 +273,37 @@ async def get_graph_engine() -> GraphDBInterface:
     return handle
 
 
+_FILE_LOCKED_PROVIDERS = ("ladybug", "kuzu")
+
+
+def _canonical_graph_file_path(provider, graph_file_path):
+    """One spelling per database file for the providers that lock it, so a
+    relative path or a symlink cannot become a second cache key (and a second
+    worker) for the same file."""
+    if provider in _FILE_LOCKED_PROVIDERS and isinstance(graph_file_path, str) and graph_file_path:
+        return os.path.realpath(graph_file_path)
+    return graph_file_path
+
+
+def _graph_writer_resource(key):
+    """Cache ``resource_key``: the file a subprocess engine locks, whatever its
+    tunables. Every other key is its own resource."""
+    if (
+        len(key) > _SUBPROCESS_ENABLED_INDEX
+        and key[0] in _FILE_LOCKED_PROVIDERS
+        and key[_SUBPROCESS_ENABLED_INDEX]
+        and isinstance(key[1], str)
+    ):
+        return ("graph-file-writer", key[1])
+    return key
+
+
+def _opens_graph_worker(key) -> bool:
+    """Cache ``offload_create``: spawning a worker and opening the database
+    blocks for long enough to stall the event loop."""
+    return _graph_writer_resource(key) is not key
+
+
 def _resolve_graph_engine_args(params: dict) -> tuple:
     """Normalize the engine parameters and return the positional argument tuple
     passed to ``_create_graph_engine``.
@@ -211,9 +314,10 @@ def _resolve_graph_engine_args(params: dict) -> tuple:
     ``graph_engine_cache`` (evict / is_cached / ...).
     """
     normalized = _normalize_optional_create_graph_engine_params(params)
+    provider = _normalize_graph_database_provider(params.get("graph_database_provider"))
     return (
-        _normalize_graph_database_provider(params.get("graph_database_provider")),
-        params.get("graph_file_path"),
+        provider,
+        _canonical_graph_file_path(provider, params.get("graph_file_path")),
         normalized["graph_database_url"],
         normalized["graph_database_name"],
         normalized["graph_database_username"],
@@ -272,31 +376,14 @@ def _graph_engine_key_args(kwargs) -> tuple:
     normalized exactly the way ``create_graph_engine`` normalizes them so the
     key matches. The single place this knowledge lives — every operation on
     ``graph_engine_cache`` routes through it."""
-    normalized = _normalize_optional_create_graph_engine_params(kwargs)
-    provider = _normalize_graph_database_provider(kwargs.get("graph_database_provider"))
-    return (
-        provider,
-        kwargs.get("graph_file_path"),
-        normalized["graph_database_url"],
-        normalized["graph_database_name"],
-        normalized["graph_database_username"],
-        normalized["graph_database_password"],
-        normalized["graph_database_host"],
-        normalized["graph_database_allow_anonymous"],
-        normalized["graph_database_port"],
-        normalized["graph_database_key"],
-        normalized["graph_dataset_database_handler"],
-        normalized["graph_database_subprocess_enabled"],
-        normalized["kuzu_num_threads"],
-        normalized["kuzu_buffer_pool_size"],
-        normalized["kuzu_max_db_size"],
-        normalized["graph_database_schema"],
-    )
+    return _resolve_graph_engine_args(kwargs)
 
 
 @closing_lru_cache(
     maxsize=DATABASE_MAX_LRU_CACHE_SIZE,
     pinned_predicate=dataset_queue_pin_predicate("graph_database_name"),
+    resource_key=_graph_writer_resource,
+    offload_create=_opens_graph_worker,
 )
 def _create_graph_engine(
     graph_database_provider,
@@ -517,6 +604,12 @@ def _create_graph_engine(
         f"Supported providers are: {', '.join(all_providers)}. "
         "Other providers are community adapters that must be installed and registered first: https://github.com/topoteretes/cognee-community"
     )
+
+
+# Position of ``graph_database_subprocess_enabled`` in the cache key.
+_SUBPROCESS_ENABLED_INDEX = list(inspect.signature(_create_graph_engine).parameters).index(
+    "graph_database_subprocess_enabled"
+)
 
 
 # Public cache-management API for graph engines: ``graph_engine_cache.evict``
