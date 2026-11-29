@@ -30,7 +30,15 @@ handles, the dataset queue, and the delete flows rely on::
 
    - No live proxy: the close starts immediately and registers a fresh
      pending-close future for its key at that moment.
-   - Proxy still held: the close is DEFERRED and deliberately NOT registered.
+   - Subprocess-backed value (it holds an exclusive on-disk lock): a held
+     proxy does not keep the worker alive, only a call in flight does. With
+     no call in flight the close starts at once, exactly as above; holders
+     see a stale proxy and re-resolve (the engine handles do). With calls in
+     flight the pending-close future is registered at detach and the close
+     starts when the last call returns, so the wait is bounded by those
+     calls and a creator for the same resource can await it.
+   - Any other value whose proxy is still held: the close is DEFERRED and
+     deliberately NOT registered.
      It starts (and registers itself) only when the last holder drops the
      proxy and the finalizer runs. Nobody ever waits for a close that has not
      started: idle references (a second engine handle, a suspended coroutine
@@ -57,6 +65,30 @@ handles, the dataset queue, and the delete flows rely on::
    warns with the cache key, drops that future from the registry so later
    lookups for the key are not taxed again, and proceeds behind the worker
    open-retry backstop.
+
+   One creator at a time per resource. ``resource_key`` maps a cache key to
+   the exclusive resource behind it (the canonical database path); keys that
+   differ only in tunables share one. A creator first retires any cached
+   sibling for its resource, waits for that resource's in-flight closes and
+   for a creation already under way, and only then opens. Such a resource
+   has exactly one owner, so for it no wait is ever abandoned: a wait that
+   runs out and a creator that runs out of re-checks raise
+   ``ExclusiveResourceBusyError`` without calling the factory, and the
+   reservation stays registered until the owner is really gone. A
+   synchronous caller on a running loop never waits and never opens: if the
+   resource is owned it gets ``ExclusiveResourceBusyError`` at once.
+
+   Compatibility: before this, a synchronous ``get_or_create`` on a running
+   loop opened such a resource while its previous owner was still closing
+   and relied on the worker's open-retry, stalling the loop meanwhile. That
+   call now raises ``ExclusiveResourceBusyError`` (a ``RuntimeError``).
+   Callers that must reacquire right after an eviction use
+   ``aget_or_create`` / ``acall``, or call the synchronous API from a thread
+   with no running loop; both wait for the owner and then open. (Keys that
+   name no shared resource keep the best-effort policy described below.) With
+   ``offload_create`` the open itself runs on a worker thread, owned by the
+   cache rather than by the requesting task, so the event loop stays free
+   and a cancelled requester cannot orphan a half-opened worker.
 
 6. Delete flows (``aevict_*_for_database`` + the dataset database handlers)
    evict every engine for a database, await the in-flight closes via
@@ -154,6 +186,31 @@ _PENDING_CLOSE_TASKS: set = set()
 # case — guarded by the adapters' own open-retry — instead of hanging the
 # caller (and CI) forever.
 PENDING_CLOSE_WAIT_SECONDS = 300.0
+
+# A creator re-checks the cache after every wait; this caps the re-checks so a
+# stream of new closes for one resource cannot hold a creator forever.
+_CREATE_WAIT_ROUNDS = 8
+
+_MISS = object()
+
+
+class ExclusiveResourceBusyError(RuntimeError):
+    """The exclusive resource behind a cache key still has an owner: a value
+    that has not finished closing, or another creator opening it. Nothing was
+    opened and no reservation was released; the caller may retry."""
+
+# Strong refs for creations running off the loop. They belong to the cache,
+# not to the requester: cancelling the requester must not abandon a worker
+# that is half-way through opening the database.
+_PENDING_OPEN_TASKS: set = set()
+
+
+def _on_open_done(task) -> None:
+    _PENDING_OPEN_TASKS.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        # The requester receives the exception itself unless it was
+        # cancelled; retrieving it here keeps that case from being silent.
+        logger.debug("Off-loop cache creation failed", exc_info=task.exception())
 
 
 # Dedicated threads for closing subprocess-backed adapters off the caller's
@@ -336,15 +393,56 @@ class _LeasedCacheEntry:
         # on cache hits and via ``touch`` at dataset-queue release, so idle
         # time measures "since the last request finished with it".
         self.last_touched = time.monotonic()
+        # Calls in flight through the proxy. Unlike a held proxy this has a
+        # guaranteed end, so it is what decides whether the value is in use.
+        self.active = 0
+        # Set while a subprocess-backed value waits for its in-flight calls
+        # before closing: the future creators for the same resource await.
+        self.pending_close = None
+        # Pending-close future the cache registered in the same lock hold
+        # that removed this entry (see ``ClosingLRUCache._reserve_close``).
+        self.reserved_close = None
+        # The last proxy was dropped while a call was still in flight; the
+        # close it would have started is owed when that call returns.
+        self.close_owed = False
         self._lock = Lock()
 
-    def _close(self, value):
+    def _close(self, value, pending=None):
         """Route a close through the owning cache so it is tracked as in-flight
         for this key; fall back to an untracked close when there is no cache."""
         if self.cache is not None:
-            self.cache._track_close(self.key, value)
+            self.cache._track_close(self.key, value, pending)
         else:
             _start_close(value)
+
+    def begin_use(self):
+        with self._lock:
+            self.active += 1
+
+    def try_begin_use(self) -> bool:
+        """Count a call only while this is still the live cached value. Taken
+        under the entry lock, so it cannot interleave with the idle checks in
+        ``detach_from_cache`` / ``evict_and_close``: either the call is counted
+        and they wait for it, or it is refused and the caller re-resolves."""
+        with self._lock:
+            if not self.in_cache or self.close_requested or self.closed:
+                return False
+            self.active += 1
+            return True
+
+    def end_use(self):
+        value_to_close = pending = None
+        with self._lock:
+            self.active -= 1
+            self.last_touched = time.monotonic()
+            owed = self.pending_close is not None or self.close_owed
+            if self.active == 0 and owed and not self.closed:
+                self.closed = True
+                value_to_close = self.value
+                pending, self.pending_close = self.pending_close, None
+
+        if value_to_close is not None:
+            self._close(value_to_close, pending)
 
     def lease(self):
         with self._lock:
@@ -355,27 +453,47 @@ class _LeasedCacheEntry:
             return self.proxy
 
     def proxy_released(self):
-        value_to_close = None
+        value_to_close = pending = None
         with self._lock:
             self.proxy = None
             if self.close_requested and not self.closed:
-                self.closed = True
-                value_to_close = self.value
+                if self.active > 0:
+                    # A use lease outlives the proxy it came from; never close
+                    # under a call in flight. ``end_use`` settles this.
+                    self.close_owed = True
+                else:
+                    self.closed = True
+                    value_to_close = self.value
+                    pending, self.pending_close = self.pending_close, None
 
         if value_to_close is not None:
-            self._close(value_to_close)
+            self._close(value_to_close, pending)
 
     def detach_from_cache(self):
         value_to_close = None
         proxy_to_drop = None
+        # A subprocess-backed value holds an exclusive on-disk lock, so an idle
+        # holder must not keep it open. The cache normally reserved the
+        # pending close when it removed the entry; otherwise register now,
+        # before taking the entry lock: the cache lock is never acquired
+        # inside it.
+        retire = self.cache is not None and getattr(self.value, "_subprocess_mode", False)
+        pending, self.reserved_close = self.reserved_close, None
+        if pending is None and retire:
+            pending = self.cache._register_pending_close(self.key)
         with self._lock:
             self.in_cache = False
             self.close_requested = True
             proxy_to_drop = self.proxy
             self.proxy = None
-            if proxy_to_drop is None and not self.closed:
-                self.closed = True
-                value_to_close = self.value
+            if not self.closed:
+                if proxy_to_drop is None or (retire and self.active == 0):
+                    self.closed = True
+                    value_to_close = self.value
+                elif retire:
+                    # Calls in flight: ``end_use`` starts the close when the
+                    # last one returns and resolves this future.
+                    self.pending_close, pending = pending, None
 
         # When the close stays deferred behind live caller proxies, it is
         # deliberately NOT registered as pending: idle holders can keep a
@@ -385,11 +503,33 @@ class _LeasedCacheEntry:
         # ``_track_close``); until then creators proceed and the adapters'
         # open-retry covers the overlap with the old value.
         if value_to_close is not None:
-            self._close(value_to_close)
+            self._close(value_to_close, pending)
+        elif pending is not None:
+            self.cache._resolve_pending_close(self.key, pending)
         # Keep ``proxy_to_drop`` alive until after ``self._lock`` is released.
         # If the cache held the last proxy reference, dropping it can run the
         # weakref finalizer, which re-enters ``proxy_released()``.
         del proxy_to_drop
+
+
+class _UseLease:
+    """One call in flight on a cache entry. Released exactly once: when the
+    call returns, when its awaitable finishes or is cancelled, or, for an
+    awaitable that is never awaited, when it is collected."""
+
+    __slots__ = ("_entry",)
+
+    def __init__(self, entry: _LeasedCacheEntry, counted: bool = False):
+        if not counted:
+            entry.begin_use()
+        self._entry = entry
+
+    def release(self):
+        entry, self._entry = self._entry, None
+        if entry is not None:
+            entry.end_use()
+
+    __del__ = release
 
 
 class _LeasedValueProxy:
@@ -423,6 +563,14 @@ class _LeasedValueProxy:
         entry = self._entry
         return entry.in_cache and not entry.close_requested
 
+    def _leased_use(self):
+        """Hold the entry for one operation, or return ``None`` if it is no
+        longer the live cached value. While the returned lease is held,
+        capacity eviction and the idle sweep skip the entry and an explicit
+        eviction waits for ``release()`` before closing it."""
+        entry = self._entry
+        return _UseLease(entry, counted=True) if entry.try_begin_use() else None
+
     def __repr__(self):
         return repr(self._entry.value)
 
@@ -433,17 +581,26 @@ class _LeasedValueProxy:
             return attr
 
         def call_with_lease(*args, **kwargs):
-            result = attr(*args, **kwargs)
+            lease = _UseLease(self._entry)
+            try:
+                result = attr(*args, **kwargs)
+            except BaseException:
+                lease.release()
+                raise
             if inspect.isawaitable(result):
 
-                async def await_with_lease(_self=self):
+                async def await_with_lease(_self=self, _lease=lease):
                     # The closure keeps ``self`` alive until the awaitable
                     # completes, which matters for one-liners like
                     # ``await get_vector_engine_async().search(...)``.
-                    return await result
+                    try:
+                        return await result
+                    finally:
+                        _lease.release()
 
                 return await_with_lease()
 
+            lease.release()
             return result
 
         return call_with_lease
@@ -465,7 +622,14 @@ class ClosingLRUCache:
     still cleaning up detached entries once they are genuinely unused.
     """
 
-    def __init__(self, maxsize: int | None = 128, lease: bool = True, pinned_predicate=None):
+    def __init__(
+        self,
+        maxsize: int | None = 128,
+        lease: bool = True,
+        pinned_predicate=None,
+        resource_key=None,
+        offload_create=None,
+    ):
         """``maxsize`` semantics mirror ``functools.lru_cache``:
 
         - ``int > 0`` — bounded LRU. The least-recently-used entry is evicted
@@ -489,6 +653,17 @@ class ClosingLRUCache:
         Explicit eviction (``evict``, ``evict_where``, ``cache_clear``)
         ignores pins — those are intentional lifecycle events. The predicate
         runs under the cache lock and must not re-enter the cache.
+
+        ``resource_key`` (key -> hashable), when given, names the exclusive
+        resource behind a key, e.g. the canonical path of a database file
+        that only one worker may open. Keys with the same resource never
+        hold a live value at the same time: creating one retires the other
+        and waits for its close. Runs under the cache lock; must be a pure
+        function of the key.
+
+        ``offload_create`` (key -> bool), when given, selects keys whose
+        factory blocks (spawning a worker, opening a database). For those,
+        ``aget_or_create`` runs the factory on a worker thread.
         """
         if isinstance(maxsize, int):
             maxsize = max(maxsize, 0)
@@ -498,7 +673,12 @@ class ClosingLRUCache:
         self._maxsize = maxsize
         self._lease = lease
         self._pinned_predicate = pinned_predicate
+        self._resource_key = resource_key
+        self._offload_create = offload_create
         self._lock = Lock()
+        # resource -> future held by the one creator currently opening it.
+        # Guarded by ``self._lock``; resolved without needing any event loop.
+        self._creating: dict = {}
         # Keyed registry of pending closes. A key is present here from the
         # moment its ``close()`` STARTS until the close (including async
         # worker-process teardown) completes. Creators wait on the matching
@@ -518,9 +698,29 @@ class ClosingLRUCache:
         future per close — see the ``_closing`` comment for why overlapping
         closes of the same key must not share one."""
         with self._lock:
-            pending = concurrent.futures.Future()
-            self._closing.setdefault(key, set()).add(pending)
-            return pending
+            return self._new_pending_close(key)
+
+    def _new_pending_close(self, key) -> concurrent.futures.Future:
+        """Caller must hold ``self._lock``."""
+        pending = concurrent.futures.Future()
+        pending._cache_key = key
+        self._closing.setdefault(key, set()).add(pending)
+        return pending
+
+    def _reserve_close(self, entry) -> None:
+        """Register the pending close of a subprocess-backed entry in the same
+        lock hold that removes it from the cache, so a creator for its
+        resource never sees the gap between "no longer cached" and "close
+        registered" and opens a second worker into it. Caller must hold
+        ``self._lock``."""
+        if getattr(entry.value, "_subprocess_mode", False):
+            entry.reserved_close = self._new_pending_close(entry.key)
+
+    def _pop_for_close(self, key):
+        """Remove ``key``'s entry for closing. Caller must hold ``self._lock``."""
+        entry = self._cache.pop(key)
+        self._reserve_close(entry)
+        return entry
 
     def _resolve_pending_close(self, key, pending) -> None:
         """Mark one of ``key``'s pending closes as finished and wake its waiters."""
@@ -535,35 +735,115 @@ class ClosingLRUCache:
         timeout: the close may still be running, but a signal that already
         overran its budget must not tax every future lookup for this key
         another full wait. Waiters already attached keep their reference."""
+        # A waiter for one key may have been watching a sibling key's close.
+        key = getattr(pending, "_cache_key", key)
+        if getattr(pending, "_exclusive", False) or self._is_exclusive(key):
+            # Ownership of an exclusive resource ends when the owner is gone,
+            # never because somebody stopped waiting for it.
+            return
         with self._lock:
             futures = self._closing.get(key)
             if futures is not None:
                 futures.discard(pending)
                 if not futures:
                     self._closing.pop(key, None)
+            for resource, latch in list(self._creating.items()):
+                if latch is pending:
+                    del self._creating[resource]
+
+    def _is_exclusive(self, key) -> bool:
+        """Whether ``key`` names a resource that other keys can share, and
+        that therefore must have exactly one owner."""
+        return self._resource_key is not None and self._resource_key(key) != key
+
+    def _busy(self, key) -> ExclusiveResourceBusyError:
+        return ExclusiveResourceBusyError(
+            f"Exclusive resource for cache key {_key_id(key)} is still owned "
+            "by a value that is closing or being created"
+        )
+
+    def _resource(self, key):
+        return key if self._resource_key is None else self._resource_key(key)
 
     def _snapshot_pending_closes(self, key) -> tuple:
-        """Snapshot the not-yet-done in-flight closes for ``key``.
+        """Snapshot the not-yet-done in-flight closes for ``key``'s resource.
         Caller must hold ``self._lock``."""
-        return tuple(future for future in self._closing.get(key, ()) if not future.done())
+        if self._resource_key is None:
+            return tuple(future for future in self._closing.get(key, ()) if not future.done())
+        resource = self._resource(key)
+        return tuple(
+            future
+            for other, futures in self._closing.items()
+            if other == key or self._resource(other) == resource
+            for future in futures
+            if not future.done()
+        )
 
-    def _block_on_pending_close(self, key, pending) -> None:
+    def _creation_waits(self, key) -> list:
+        """Everything a creator for ``key`` must see finished first: a
+        creation already under way for its resource, then that resource's
+        in-flight closes. Caller must hold ``self._lock``."""
+        latch = self._creating.get(self._resource(key))
+        waits = [latch] if latch is not None and not latch.done() else []
+        waits.extend(self._snapshot_pending_closes(key))
+        return waits
+
+    def _pop_siblings(self, key) -> list:
+        """Remove cached entries that hold ``key``'s resource under another
+        key. Caller must hold ``self._lock`` and detach them after release."""
+        if self._resource_key is None:
+            return []
+        resource = self._resource(key)
+        siblings = [
+            other for other in self._cache if other != key and self._resource(other) == resource
+        ]
+        return [self._pop_for_close(other) for other in siblings]
+
+    def _install_latch(self, key) -> concurrent.futures.Future:
+        """Claim creation of ``key``'s resource. Caller must hold ``self._lock``."""
+        latch = concurrent.futures.Future()
+        latch._exclusive = self._is_exclusive(key)
+        self._creating[self._resource(key)] = latch
+        return latch
+
+    def _release_latch(self, key, latch) -> None:
+        if latch is None:
+            return
+        with self._lock:
+            resource = self._resource(key)
+            if self._creating.get(resource) is latch:
+                del self._creating[resource]
+        if not latch.done():
+            latch.set_result(None)
+
+    def _hit(self, key):
+        """The cached value for ``key`` or ``_MISS``. Caller must hold ``self._lock``."""
+        entry = self._cache.get(key)
+        if entry is None:
+            return _MISS
+        self._cache.move_to_end(key)
+        entry.last_touched = time.monotonic()
+        return self._wrap_cached_value(entry)
+
+    def _block_on_pending_close(self, key, pending) -> bool:
         """Sync counterpart of ``_wait_for_pending_close`` for threads with no
         running event loop: block, bounded, and never fail the caller over
         close bookkeeping. Expected exceptions are handled explicitly;
-        anything unexpected is surfaced with its traceback."""
+        anything unexpected is surfaced with its traceback. Returns False
+        only when the wait ran out with the close still in flight."""
         try:
             pending.result(timeout=PENDING_CLOSE_WAIT_SECONDS)
         except concurrent.futures.TimeoutError:
             logger.warning(
-                "Pending close for cache key %s did not finish within %ss; "
-                "proceeding to create a new value",
+                "Pending close for cache key %s did not finish within %ss; %s",
                 _key_id(key),
                 PENDING_CLOSE_WAIT_SECONDS,
+                self._timeout_action(key),
             )
             # Do not keep taxing every later lookup for this key with another
             # full wait on a signal that already overran its budget.
             self._drop_pending_close(key, pending)
+            return False
         except concurrent.futures.CancelledError:
             # Nothing in this module cancels registry futures, so a cancelled
             # one means an invariant broke — surface it, then proceed with
@@ -586,8 +866,14 @@ class ClosingLRUCache:
                 "(the operation itself continues safely)",
                 _key_id(key),
             )
+        return True
 
-    def _track_close(self, key, value) -> None:
+    def _timeout_action(self, key) -> str:
+        if self._is_exclusive(key):
+            return "failing the request, the resource is still owned"
+        return "proceeding to create a new value"
+
+    def _track_close(self, key, value, pending=None) -> None:
         """Close ``value`` and resolve ``key``'s pending-close future once the
         close (including async worker-process teardown) has fully completed.
 
@@ -595,7 +881,8 @@ class ClosingLRUCache:
         STARTS here, so the registered future is always backed by an in-flight
         close that will resolve it.
         """
-        pending = self._register_pending_close(key)
+        if pending is None:
+            pending = self._register_pending_close(key)
         cf = _start_close(value)
         if cf is None or cf.done():
             self._resolve_pending_close(key, pending)
@@ -622,10 +909,11 @@ class ClosingLRUCache:
         for key, future in pendings:
             await self._wait_for_pending_close(key, future, "giving up the wait")
 
-    async def _wait_for_pending_close(self, key, future, timeout_action: str) -> None:
+    async def _wait_for_pending_close(self, key, future, timeout_action: str) -> bool:
         """Await one in-flight close, bounded and without ever failing the
         caller over close bookkeeping. Expected exceptions are handled
-        explicitly; anything unexpected is surfaced with its traceback."""
+        explicitly; anything unexpected is surfaced with its traceback.
+        Returns False only when the wait ran out with the close in flight."""
         try:
             # ``shield`` so a timeout cancels only this wait, never the
             # registry future other waiters may be watching.
@@ -643,6 +931,7 @@ class ClosingLRUCache:
             # Do not keep taxing every later lookup for this key with another
             # full wait on a signal that already overran its budget.
             self._drop_pending_close(key, future)
+            return False
         except asyncio.CancelledError:
             # Two distinct cases share this exception. A cancelled REGISTRY
             # future is a broken invariant (nothing in this module cancels
@@ -668,6 +957,7 @@ class ClosingLRUCache:
                 "(the operation itself continues safely)",
                 _key_id(key),
             )
+        return True
 
     def _wrap_cached_value(self, entry):
         if self._lease:
@@ -681,7 +971,8 @@ class ClosingLRUCache:
         if self._lease:
             entry.detach_from_cache()
         else:
-            self._track_close(entry.key, entry.value)
+            pending, entry.reserved_close = entry.reserved_close, None
+            self._track_close(entry.key, entry.value, pending)
 
     def get_or_create(self, key, factory):
         # Disabled-cache mode: act as a pass-through. Caller owns the value's
@@ -689,28 +980,75 @@ class ClosingLRUCache:
         if self._maxsize == 0:
             return factory()
 
-        with self._lock:
-            if key in self._cache:
-                self._cache.move_to_end(key)
-                self._cache[key].last_touched = time.monotonic()
-                return self._wrap_cached_value(self._cache[key])
-            pending_closes = self._snapshot_pending_closes(key)
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
 
-        if pending_closes:
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                # No loop in this thread: block until the previous values for
-                # this key have fully closed (workers exited, locks released),
-                # bounded so a wedged close can't hang the caller forever.
-                for pending_close in pending_closes:
-                    self._block_on_pending_close(key, pending_close)
-            # With a running loop we must not block it — the close may be a
-            # task scheduled on this very loop. Async callers go through
-            # ``aget_or_create``; this residual sync-on-loop window keeps the
-            # worker open-retry as its backstop.
+        exclusive = self._is_exclusive(key)
+        latch = None
+        for _ in range(_CREATE_WAIT_ROUNDS):
+            with self._lock:
+                cached = self._hit(key)
+                if cached is not _MISS:
+                    return cached
+                siblings = self._pop_siblings(key)
+                waits = self._creation_waits(key)
+                if not siblings and not waits:
+                    latch = self._install_latch(key)
+                    break
+            for sibling in siblings:
+                self._detach_entry(sibling)
+            if on_loop:
+                if not exclusive:
+                    # A running loop must not be blocked: the close may be a
+                    # task scheduled on this very loop. Async callers go
+                    # through ``aget_or_create``; this residual window keeps
+                    # the worker open-retry as its backstop.
+                    break
+                # An exclusive resource is never opened while it is owned,
+                # and waiting for its owner here would stall every task on
+                # this loop, so fail at once. The caller retries through
+                # ``aget_or_create`` or from a thread with no running loop.
+                raise self._busy(key)
+            # No loop in this thread: block until the previous values for this
+            # resource have fully closed (workers exited, locks released) and
+            # any creation under way has finished, bounded so a wedged close
+            # can't hang the caller forever.
+            for future in waits:
+                if not self._block_on_pending_close(key, future) and exclusive:
+                    raise self._busy(key)
+        else:
+            # Something new kept claiming the resource on every re-check.
+            if exclusive:
+                raise self._busy(key)
 
-        value = factory()
+        return self._create(key, factory, latch)
+
+    def _create(self, key, factory, latch):
+        """Run ``factory`` and cache its value, releasing ``latch`` whether or
+        not it succeeds. Safe on any thread."""
+        cached, loser_value, evicted = self._open_and_insert(key, factory, latch)
+        self._finish_create(key, loser_value, evicted)
+        return cached
+
+    def _open_and_insert(self, key, factory, latch):
+        try:
+            cached, loser_value, evicted = self._insert(key, factory())
+        finally:
+            self._release_latch(key, latch)
+        # Subprocess-backed values close on the close threads whichever thread
+        # asks, so retire them here and now; the rest keep the caller's loop.
+        remaining = []
+        for entry in evicted:
+            if getattr(entry.value, "_subprocess_mode", False):
+                self._detach_entry(entry)
+            else:
+                remaining.append(entry)
+        return cached, loser_value, remaining
+
+    def _insert(self, key, value):
         entry = self._make_entry(key, value)
 
         # Decide outcome under the lock; defer ``_track_close`` until
@@ -720,7 +1058,7 @@ class ClosingLRUCache:
         # close paths — running it under ``self._lock`` would either
         # stall every cache user or deadlock outright.
         loser_value = None
-        evicted_values = []
+        evicted = []
         with self._lock:
             # Re-check after releasing lock — another thread may have created it.
             if key in self._cache:
@@ -730,33 +1068,38 @@ class ClosingLRUCache:
             else:
                 # ``None`` means unbounded — skip the eviction check entirely.
                 while self._maxsize is not None and len(self._cache) >= self._maxsize:
-                    # Evict the least-recently-used entry that is not pinned.
-                    # When every entry is pinned, overflow ``maxsize`` instead
-                    # of closing a value that is still actively in use.
+                    # Evict the least-recently-used entry that is neither
+                    # pinned nor serving a call right now. When every entry
+                    # is, overflow ``maxsize`` instead of closing a value
+                    # that is still actively in use.
                     eviction_key = next(
                         (
                             candidate
-                            for candidate in self._cache
-                            if self._pinned_predicate is None
-                            or not self._pinned_predicate(candidate)
+                            for candidate, candidate_entry in self._cache.items()
+                            if candidate_entry.active == 0
+                            and (
+                                self._pinned_predicate is None
+                                or not self._pinned_predicate(candidate)
+                            )
                         ),
                         None,
                     )
                     if eviction_key is None:
                         break
-                    evicted_values.append(self._cache.pop(eviction_key))
+                    evicted.append(self._pop_for_close(eviction_key))
                 self._cache[key] = entry
                 cached = self._wrap_cached_value(entry)
+        return cached, loser_value, evicted
 
+    def _finish_create(self, key, loser_value, evicted) -> None:
         if loser_value is not None:
             self._track_close(key, loser_value)
-        for evicted_value in evicted_values:
-            self._detach_entry(evicted_value)
-        return cached
+        for evicted_entry in evicted:
+            self._detach_entry(evicted_entry)
 
     async def aget_or_create(self, key, factory):
         """Async counterpart of :meth:`get_or_create` that waits for an in-flight
-        close of the same key before constructing a new value.
+        close of the same resource before constructing a new value.
 
         The wait is the whole point of the closing registry: when an entry was
         just evicted and its DB worker is still shutting down (and so still holds
@@ -766,27 +1109,60 @@ class ClosingLRUCache:
         blocking the loop, so the close (which may run as a task on this same
         loop) can complete first.
 
-        The actual construction still goes through the synchronous
-        :meth:`get_or_create` (which re-checks the cache and only calls
-        ``factory`` on a miss) — the residual window between the await and that
-        call is covered by the worker's open-retry backstop.
+        Once nothing is left to wait for, this caller claims the resource and
+        creates the value: on the loop by default, or on a worker thread for
+        keys selected by ``offload_create``. The off-loop creation runs as a
+        task the cache owns and the requester only shields, so cancelling the
+        requester neither interrupts the open nor loses the value.
         """
         if self._maxsize == 0:
             return factory()
 
-        with self._lock:
-            if key in self._cache:
-                self._cache.move_to_end(key)
-                self._cache[key].last_touched = time.monotonic()
-                return self._wrap_cached_value(self._cache[key])
-            pending_closes = self._snapshot_pending_closes(key)
+        exclusive = self._is_exclusive(key)
+        latch = None
+        for _ in range(_CREATE_WAIT_ROUNDS):
+            with self._lock:
+                cached = self._hit(key)
+                if cached is not _MISS:
+                    return cached
+                siblings = self._pop_siblings(key)
+                waits = self._creation_waits(key)
+                if not siblings and not waits:
+                    latch = self._install_latch(key)
+                    break
+            for sibling in siblings:
+                self._detach_entry(sibling)
+            for future in waits:
+                finished = await self._wait_for_pending_close(
+                    key, future, self._timeout_action(key)
+                )
+                if not finished and exclusive:
+                    raise self._busy(key)
+        else:
+            # Something new kept claiming the resource on every re-check.
+            if exclusive:
+                raise self._busy(key)
 
-        for pending_close in pending_closes:
-            await self._wait_for_pending_close(
-                key, pending_close, "proceeding to create a new value"
-            )
+        if self._offload_create is None or not self._offload_create(key):
+            return self._create(key, factory, latch)
 
-        return self.get_or_create(key, factory)
+        async def open_off_loop():
+            try:
+                cached, loser_value, evicted = await asyncio.to_thread(
+                    self._open_and_insert, key, factory, latch
+                )
+            except RuntimeError:
+                # The thread may never have started (executor shut down).
+                self._release_latch(key, latch)
+                raise
+            # Back on the loop: closes of evicted values keep their loop.
+            self._finish_create(key, loser_value, evicted)
+            return cached
+
+        task = asyncio.get_running_loop().create_task(open_off_loop())
+        _PENDING_OPEN_TASKS.add(task)
+        task.add_done_callback(_on_open_done)
+        return await asyncio.shield(task)
 
     def cache_clear(self):
         """Close and remove all cached entries."""
@@ -796,6 +1172,8 @@ class ClosingLRUCache:
         with self._lock:
             entries = list(self._cache.values())
             self._cache.clear()
+            for entry in entries:
+                self._reserve_close(entry)
         for entry in entries:
             self._detach_entry(entry)
 
@@ -808,13 +1186,13 @@ class ClosingLRUCache:
         deadlock the cache.
         """
         with self._lock:
-            entry = self._cache.pop(key, None)
+            entry = self._pop_for_close(key) if key in self._cache else None
         if entry is None:
             return False
         self._detach_entry(entry)
         return True
 
-    def evict_and_close(self, key) -> bool:
+    def evict_and_close(self, key, only_if_idle: bool = False) -> bool:
         """Remove *key* and close its value NOW, even while callers still hold
         proxies.
 
@@ -832,31 +1210,42 @@ class ClosingLRUCache:
         The close is tracked in the pending-close registry (creators for the
         same key wait for it) and, for subprocess-backed values, runs on the
         dedicated close threads. Returns True if the entry was present.
-        """
-        with self._lock:
-            entry = self._cache.pop(key, None)
-        if entry is None:
-            return False
 
+        ``only_if_idle`` (the idle sweep) leaves an entry with a call in
+        flight alone and returns False. The check and the removal happen
+        under both locks, so a call cannot start in between unnoticed.
+        """
         value_to_close = None
-        with entry._lock:
-            entry.in_cache = False
-            entry.close_requested = True
-            # Marking the entry closed under the lock makes a stray proxy
-            # finalizer firing later a no-op (no double close). The proxy ref
-            # itself must be held past the lock: if it is the last reference,
-            # dropping it runs the weakref finalizer, which re-enters
-            # ``proxy_released`` and deadlocks on ``entry._lock`` (same hazard
-            # as ``detach_from_cache``).
-            proxy_to_drop = entry.proxy
-            entry.proxy = None
-            if not entry.closed:
-                entry.closed = True
-                value_to_close = entry.value
+        proxy_to_drop = None
+        with self._lock:
+            entry = self._cache.get(key)
+            if entry is None:
+                return False
+            with entry._lock:
+                if only_if_idle and entry.active > 0:
+                    return False
+                del self._cache[key]
+                self._reserve_close(entry)
+                entry.in_cache = False
+                entry.close_requested = True
+                # Marking the entry closed under the lock makes a stray proxy
+                # finalizer firing later a no-op (no double close). The proxy
+                # ref must be held past the locks: if it is the last reference,
+                # dropping it runs the weakref finalizer, which re-enters
+                # ``proxy_released`` and deadlocks on ``entry._lock`` (same
+                # hazard as ``detach_from_cache``).
+                proxy_to_drop = entry.proxy
+                entry.proxy = None
+                if not entry.closed:
+                    entry.closed = True
+                    value_to_close = entry.value
 
         # Outside the locks — close code can log or re-enter cache paths.
+        pending, entry.reserved_close = entry.reserved_close, None
         if value_to_close is not None:
-            self._track_close(entry.key, value_to_close)
+            self._track_close(entry.key, value_to_close, pending)
+        elif pending is not None:
+            self._resolve_pending_close(entry.key, pending)
         del proxy_to_drop
         return True
 
@@ -898,6 +1287,10 @@ class ClosingLRUCache:
         sweep at the exact expiry instant is absorbed by the registry wait,
         the worker open-retry, and handle re-resolution. Returns the number
         of entries closed.
+
+        An entry with a call in flight is also left alone, whatever its
+        timestamp says: a handle that pins its engine skips cache lookups,
+        so only the call itself proves the engine is in use.
         """
         deadline = time.monotonic() - idle_seconds
         with self._lock:
@@ -910,7 +1303,7 @@ class ClosingLRUCache:
             ]
         closed = 0
         for key in expired:
-            if self.evict_and_close(key):
+            if self.evict_and_close(key, only_if_idle=True):
                 closed += 1
         return closed
 
@@ -923,7 +1316,7 @@ class ClosingLRUCache:
         """
         with self._lock:
             matched_keys = [key for key in self._cache if predicate(key)]
-            entries = [self._cache.pop(key) for key in matched_keys]
+            entries = [self._pop_for_close(key) for key in matched_keys]
         for entry in entries:
             self._detach_entry(entry)
         return len(entries)
@@ -939,7 +1332,13 @@ class ClosingLRUCache:
             return CacheInfo(size=len(self._cache), maxsize=self._maxsize)
 
 
-def closing_lru_cache(maxsize: int | None = 128, lease: bool = True, pinned_predicate=None):
+def closing_lru_cache(
+    maxsize: int | None = 128,
+    lease: bool = True,
+    pinned_predicate=None,
+    resource_key=None,
+    offload_create=None,
+):
     """Decorator that caches return values in a :class:`ClosingLRUCache`.
 
     Drop-in replacement for ``@functools.lru_cache`` that closes values once
@@ -952,6 +1351,8 @@ def closing_lru_cache(maxsize: int | None = 128, lease: bool = True, pinned_pred
     decoration time, so it can address key fields by parameter name and fail
     loudly on a name that doesn't exist (e.g.
     ``dataset_queue_pin_predicate("graph_database_name")``).
+    ``resource_key`` and ``offload_create`` are passed to the cache unchanged
+    (see :class:`ClosingLRUCache`).
 
     The decorated function gains ``cache_clear()`` and ``cache_info()``
     attributes, matching the ``lru_cache`` API, as well as a ``__wrapped__``
@@ -970,7 +1371,13 @@ def closing_lru_cache(maxsize: int | None = 128, lease: bool = True, pinned_pred
         if callable(bind_signature):
             bind_signature(_param_positions)
 
-        cache = ClosingLRUCache(maxsize=maxsize, lease=lease, pinned_predicate=pinned_predicate)
+        cache = ClosingLRUCache(
+            maxsize=maxsize,
+            lease=lease,
+            pinned_predicate=pinned_predicate,
+            resource_key=resource_key,
+            offload_create=offload_create,
+        )
         _DECORATED_CACHES.add(cache)
 
         def _key(args, kwargs):

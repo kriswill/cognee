@@ -1,12 +1,17 @@
 """Tests for ClosingLRUCache and the @closing_lru_cache decorator."""
 
+import asyncio
 import gc
 import sys
+import threading
+import time
 
 import pytest
 
+import cognee.infrastructure.databases.utils.closing_lru_cache as cache_module
 from cognee.infrastructure.databases.utils.closing_lru_cache import (
     ClosingLRUCache,
+    ExclusiveResourceBusyError,
     _start_close,
     closing_lru_cache,
 )
@@ -1676,3 +1681,239 @@ def test_evict_and_close_idle_all_sweeps_decorated_caches():
     assert stale.closed is True, "idle subprocess value must be reaped"
     assert fresh.closed is False, "fresh value must survive"
     assert remote.closed is False, "non-subprocess value must never be reaped"
+
+
+# --- Exclusive resources: ownership outlives a wait that gives up ---
+
+
+class _HeldOwner:
+    """Subprocess-style owner of an exclusive resource whose close blocks
+    until the test releases it."""
+
+    _subprocess_mode = True
+
+    def __init__(self):
+        self.closing = threading.Event()
+        self.release = threading.Event()
+        self.closed = False
+
+    async def close(self):
+        self.closing.set()
+        self.release.wait(10)
+        self.closed = True
+
+
+def _path_resource(key):
+    """Keys are ``(path, tuning)``; the path is the exclusive resource."""
+    return ("path", key[0])
+
+
+class _Second:
+    """Factory for the would-be second owner; records every call."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return _SubprocessCloseable("second")
+
+
+def _owned(cache, key):
+    return [future for future in cache._closing.get(key, ()) if not future.done()]
+
+
+@pytest.mark.asyncio
+async def test_exclusive_resource_stays_owned_after_a_close_wait_times_out(monkeypatch):
+    monkeypatch.setattr(cache_module, "PENDING_CLOSE_WAIT_SECONDS", 0.03)
+    cache = ClosingLRUCache(maxsize=4, resource_key=_path_resource)
+    owner, second = _HeldOwner(), _Second()
+    try:
+        cache.get_or_create(("a", "one"), lambda: owner)
+        with pytest.raises(ExclusiveResourceBusyError):
+            await cache.aget_or_create(("a", "two"), second)
+        assert second.calls == 0 and not owner.closed
+        assert _owned(cache, ("a", "one")), "the timed-out wait dropped the reservation"
+
+        # A wait that gives up elsewhere must not release ownership either.
+        await cache.await_pending_closes()
+        assert _owned(cache, ("a", "one"))
+        with pytest.raises(ExclusiveResourceBusyError):
+            await cache.aget_or_create(("a", "two"), second)
+        assert second.calls == 0
+    finally:
+        owner.release.set()
+
+    await cache.aget_or_create(("a", "two"), second)
+    assert second.calls == 1 and owner.closed
+    cache.cache_clear()
+    await cache.await_pending_closes()
+
+
+def test_exclusive_resource_sync_creator_fails_busy_after_a_close_wait_times_out(monkeypatch):
+    monkeypatch.setattr(cache_module, "PENDING_CLOSE_WAIT_SECONDS", 0.03)
+    cache = ClosingLRUCache(maxsize=4, resource_key=_path_resource)
+    owner, second = _HeldOwner(), _Second()
+    try:
+        cache.get_or_create(("a", "one"), lambda: owner)
+        for key in (("a", "two"), ("a", "one")):
+            with pytest.raises(ExclusiveResourceBusyError):
+                cache.get_or_create(key, second)
+        assert second.calls == 0 and not owner.closed
+        assert _owned(cache, ("a", "one"))
+    finally:
+        owner.release.set()
+
+    cache.get_or_create(("a", "two"), second)
+    assert second.calls == 1 and owner.closed
+    cache.cache_clear()
+
+
+def test_exclusive_resource_stays_claimed_after_a_creator_wait_times_out(monkeypatch):
+    monkeypatch.setattr(cache_module, "PENDING_CLOSE_WAIT_SECONDS", 0.03)
+    cache = ClosingLRUCache(maxsize=4, resource_key=_path_resource)
+    entered, release, second = threading.Event(), threading.Event(), _Second()
+
+    def slow_first():
+        entered.set()
+        release.wait(10)
+        return _SubprocessCloseable("first")
+
+    creator = threading.Thread(target=cache.get_or_create, args=(("a", "one"), slow_first))
+    creator.start()
+    try:
+        assert entered.wait(5)
+        with pytest.raises(ExclusiveResourceBusyError):
+            cache.get_or_create(("a", "two"), second)
+        assert cache._creating, "the timed-out wait dropped the creator's claim"
+        with pytest.raises(ExclusiveResourceBusyError):
+            asyncio.run(cache.aget_or_create(("a", "two"), second))
+        assert cache._creating and second.calls == 0
+    finally:
+        release.set()
+        creator.join(5)
+
+    cache.get_or_create(("a", "two"), second)
+    assert second.calls == 1
+    cache.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_exclusive_resource_sync_on_loop_fails_busy_without_stalling_the_loop():
+    # The waits are minutes long by default: a caller on the loop gets none.
+    cache = ClosingLRUCache(maxsize=4, resource_key=_path_resource)
+    closing, in_use, second = _HeldOwner(), _HeldOwner(), _Second()
+    entered, release = threading.Event(), threading.Event()
+    worst_stall = 0.0
+
+    def slow_first():
+        entered.set()
+        release.wait(10)
+        return _SubprocessCloseable("first")
+
+    async def heartbeat():
+        nonlocal worst_stall
+        while True:
+            started = time.monotonic()
+            await asyncio.sleep(0.002)
+            worst_stall = max(worst_stall, time.monotonic() - started - 0.002)
+
+    creator = threading.Thread(target=cache.get_or_create, args=(("c", "one"), slow_first))
+    beat = asyncio.create_task(heartbeat())
+    try:
+        # "a": a held retirement, its close blocked on the close threads.
+        cache.get_or_create(("a", "one"), lambda: closing)
+        cache.evict(("a", "one"))
+        assert await asyncio.to_thread(closing.closing.wait, 5)
+        # "b": evicted with a call in flight, so its close has not started.
+        lease = cache.get_or_create(("b", "one"), lambda: in_use)._leased_use()
+        cache.evict(("b", "one"))
+        assert not in_use.closing.is_set()
+        # "c": a held creator.
+        creator.start()
+        assert await asyncio.to_thread(entered.wait, 5)
+
+        worst_stall = 0.0
+        for _ in range(20):
+            for key in (("a", "two"), ("a", "one"), ("b", "two"), ("c", "two"), ("c", "one")):
+                with pytest.raises(ExclusiveResourceBusyError):
+                    cache.get_or_create(key, second)
+            await asyncio.sleep(0.004)
+        assert worst_stall < 0.1, f"event loop stalled {worst_stall:.3f}s"
+        assert second.calls == 0 and not closing.closed and not in_use.closing.is_set()
+        assert _owned(cache, ("a", "one")) and _owned(cache, ("b", "one")) and cache._creating
+        lease.release()
+    finally:
+        beat.cancel()
+        for event in (closing.release, in_use.release, release):
+            event.set()
+        creator.join(5)
+    cache.cache_clear()
+    await cache.await_pending_closes()
+
+
+@pytest.mark.asyncio
+async def test_exclusive_resource_is_reacquired_off_loop_or_async_once_the_owner_closed():
+    """What a caller refused on the loop does instead: both routes wait for
+    the owner and open only after it has closed."""
+    cache = ClosingLRUCache(maxsize=4, resource_key=_path_resource)
+    for index, reacquire in enumerate(
+        (
+            lambda key, factory: asyncio.to_thread(cache.get_or_create, key, factory),
+            cache.aget_or_create,
+        )
+    ):
+        owner, seen = _HeldOwner(), []
+
+        def successor(owner=owner, seen=seen):
+            seen.append(owner.closed)
+            return _SubprocessCloseable("successor")
+
+        path = f"p{index}"
+        cache.get_or_create((path, "one"), lambda owner=owner: owner)
+        cache.evict((path, "one"))
+        with pytest.raises(ExclusiveResourceBusyError):
+            cache.get_or_create((path, "two"), successor)
+        threading.Timer(0.1, owner.release.set).start()
+        await reacquire((path, "two"), successor)
+        assert seen == [True]
+    cache.cache_clear()
+    await cache.await_pending_closes()
+
+
+@pytest.mark.asyncio
+async def test_exclusive_resource_is_not_opened_when_the_wait_rounds_run_out(monkeypatch):
+    monkeypatch.setattr(cache_module, "_CREATE_WAIT_ROUNDS", 0)
+    cache = ClosingLRUCache(maxsize=4, resource_key=_path_resource)
+    second = _Second()
+    with pytest.raises(ExclusiveResourceBusyError):
+        cache.get_or_create(("a", "one"), second)
+    with pytest.raises(ExclusiveResourceBusyError):
+        await cache.aget_or_create(("a", "one"), second)
+    assert second.calls == 0
+
+    # A key that names no shared resource keeps the ordinary behavior.
+    ordinary = ClosingLRUCache(maxsize=4)
+    ordinary.get_or_create("k", second)
+    await ordinary.aget_or_create("k2", second)
+    assert second.calls == 2
+    ordinary.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_non_exclusive_key_still_proceeds_after_a_close_wait_times_out(monkeypatch):
+    """A resource_key that maps a key to itself marks nothing exclusive: the
+    bounded wait gives up, forgets the close and creates, as it always did."""
+    monkeypatch.setattr(cache_module, "PENDING_CLOSE_WAIT_SECONDS", 0.03)
+    cache = ClosingLRUCache(maxsize=4, resource_key=lambda key: key)
+    owner, second = _HeldOwner(), _Second()
+    try:
+        cache.get_or_create("k", lambda: owner)
+        cache.evict("k")
+        await cache.aget_or_create("k", second)
+        assert second.calls == 1
+        assert not _owned(cache, "k")
+    finally:
+        owner.release.set()
+    cache.cache_clear()
+    await cache.await_pending_closes()
