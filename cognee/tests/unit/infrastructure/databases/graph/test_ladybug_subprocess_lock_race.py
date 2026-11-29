@@ -16,6 +16,7 @@ Drives the REAL graph-engine cache (`create_graph_engine` / `acreate_graph_engin
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import os
 import sys
@@ -29,6 +30,7 @@ from cognee.infrastructure.databases.graph.get_graph_engine import (
     create_graph_engine,
     graph_engine_cache,
 )
+from cognee.infrastructure.databases.utils.closing_lru_cache import ExclusiveResourceBusyError
 
 # These tests construct subprocess workers explicitly, so the
 # *_SUBPROCESS_ENABLED=false the Windows CI jobs set cannot keep them from
@@ -79,13 +81,27 @@ async def test_async_recreate_after_evict_no_lock_error(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_sync_recreate_after_evict_no_lock_error(tmp_path):
-    """The sync re-resolution path blocks the loop while opening the new worker;
-    the off-loop close + worker open-retry must still let it succeed."""
+async def test_sync_recreate_after_evict_no_lock_error(tmp_path, monkeypatch):
+    """The sync re-resolution path never races the previous worker for the
+    file lock, with the worker's open-retry switched off to prove it.
+
+    On a running loop it is refused while that worker is still closing: a
+    typed busy error at once, nothing opened, the loop not stalled. (It used
+    to open anyway and lean on the open-retry while blocking the loop.) The
+    same sync call from a thread with no running loop waits for the worker
+    to exit and then opens cleanly."""
+    monkeypatch.setenv("SUBPROCESS_OPEN_LOCK_RETRIES", "0")
     cfg = _config(tmp_path)
+    await _evict_after_use(cfg, use_async=False)  # uncontested: opens on the loop
     for _ in range(5):
-        await _evict_after_use(cfg, use_async=False)
-    engine = create_graph_engine(**cfg)
+        with pytest.raises(ExclusiveResourceBusyError):
+            create_graph_engine(**cfg)
+        engine = await asyncio.to_thread(create_graph_engine, **cfg)
+        await engine.query("MATCH (n) RETURN 1 LIMIT 1")
+        del engine
+        graph_engine_cache.evict(**cfg)
+        gc.collect()
+    engine = await acreate_graph_engine(**cfg)
     await engine.close()
 
 
