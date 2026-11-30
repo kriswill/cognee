@@ -30,6 +30,28 @@ async def safe_delete_context_vectors(vector_engine: Any, ids: list[str]) -> Non
         return
 
 
+async def summaries_without_vectors(
+    vector_engine: Any, summaries: list[GlobalContextSummary]
+) -> list[GlobalContextSummary]:
+    """The ``summaries`` whose index row the dataset's store does not hold.
+
+    A summary's node is written before its text is embedded, so a write that
+    stops between the two (a graph store that runs out of memory, a killed
+    process) leaves a node with the text the next build computes again and no
+    vector. Comparing text alone never writes such a node again.
+    """
+    if not summaries:
+        return []
+    try:
+        rows = await vector_engine.retrieve(
+            GLOBAL_CONTEXT_SUMMARY_COLLECTION, [str(summary.id) for summary in summaries]
+        )
+    except CollectionNotFoundError:
+        return list(summaries)
+    stored = {str(row.id) for row in rows}
+    return [summary for summary in summaries if str(summary.id) not in stored]
+
+
 async def delete_context_index_nodes(unified_engine: Any, bucket_ids: list[str]) -> None:
     if not bucket_ids:
         return

@@ -45,6 +45,7 @@ from .persist import (
     persist_context_index_edges,
     persist_context_summaries,
     safe_delete_context_vectors,
+    summaries_without_vectors,
 )
 
 _RankedEntities = list[tuple[str, float]]
@@ -81,6 +82,14 @@ async def build_document_index(
         for node_id, summary in desired.items()
         if data.existing_summary_texts.get(node_id) != summary.text
     ]
+    # A node whose text is current but whose vector a stopped write never
+    # stored is written again as well, with its edges: the routing mirror
+    # below copies these vectors, and would fail on it in every build.
+    changed_ids = {str(summary.id) for summary in changed}
+    changed += await summaries_without_vectors(
+        unified_engine.vector,
+        [summary for node_id, summary in desired.items() if node_id not in changed_ids],
+    )
     # A changed summary keeps its id (derived from the dataset and document, not
     # the text), and the vector stores keep a conflicting row's stored vector
     # (their ids normally derive from content). Its old vector goes first, so
