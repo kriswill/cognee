@@ -64,6 +64,7 @@ from cognee.modules.observability import (
     COGNEE_SESSION_ID,
     new_span,
 )
+from cognee.modules.improve.tickets import issue_ticket
 from cognee.modules.operations import finish_operation, record_operation, scrub_error_message
 from cognee.modules.pipelines.exceptions import AfterRunHookError
 from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (
@@ -346,9 +347,13 @@ async def improve(
                 dataset_id=inputs.dataset_id,
                 dataset_name=inputs.dataset_name,
                 session_ids=inputs.session_id_list,
+                operation_id=operation.operation_id,
                 background=run_in_background,
                 finished=False,
             )
+            # Readable by its ticket from now on, queued, running or done: a
+            # foreground caller whose request timed out can still find it.
+            issue_ticket(result, inputs.user.id)
 
             async def run_claimed() -> None:
                 # Lock order: dataset lock, then the session claim, then (in the
@@ -357,6 +362,7 @@ async def improve(
                 try:
                     async with dataset_lock(inputs.dataset_id):
                         await acquire_improve_lock_many(lock_keys)
+                        result.mark_started()
                         # The claim is owned here until execute_stages' finally
                         # takes it over; the probe awaits real engine setup, so a
                         # raise or a cancellation before then must release it.

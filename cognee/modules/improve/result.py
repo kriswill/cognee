@@ -229,6 +229,10 @@ class ImproveResult(BaseModel):
     dataset_id: UUID | None = None
     dataset_name: str | None = None
     session_ids: list[str] = Field(default_factory=list)
+    # The run's ticket: its operation row's id (``pipeline_run_id`` in the
+    # activity feed). ``GET /api/v1/improve/{operation_id}`` reads the run's
+    # state with it, so a background caller need not hold a request open.
+    operation_id: UUID | None = None
     stages: list[StageResult] = Field(default_factory=list)
     background: bool = False
     finished: bool = True
@@ -249,6 +253,17 @@ class ImproveResult(BaseModel):
     )
 
     _task: asyncio.Task | None = PrivateAttr(default=None)
+    # Set once the run holds the dataset's lock: before that it is queued
+    # behind other runs, after it its stages are running (a stage shows in
+    # ``stages`` only when it ends).
+    _started: bool = PrivateAttr(default=False)
+
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    def mark_started(self) -> None:
+        self._started = True
 
     @property
     def memify_run(self) -> Any:

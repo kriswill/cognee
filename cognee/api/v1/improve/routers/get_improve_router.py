@@ -1,9 +1,10 @@
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from cognee import __version__ as cognee_version
 from cognee.api.DTO import InDTO
@@ -45,6 +46,53 @@ class ImprovePayloadDTO(InDTO):
     # distillation, preferences, truth subspace) are skipped with
     # ``no_session_ids`` and only the graph-kind stages can run.
     session_ids: list[str] | None = Field(default=None, examples=[[]])
+
+
+ImproveOutcome = Literal["succeeded", "failed", "noop"]
+_OUTCOME_OF_STATUS: dict[str, ImproveOutcome] = {
+    "completed": "succeeded",
+    "errored": "failed",
+    "skipped": "noop",
+}
+
+
+class ImproveTicketState(BaseModel):
+    """Where one improve run stands, read by its ticket (``operation_id``).
+
+    ``queued`` waits for the dataset's lock behind other runs, ``running`` has
+    started its stages, ``finished`` has an ``outcome``. ``result`` carries the
+    stages while this server process still holds the run; after that, or
+    after a restart, the run's activity row answers with its outcome alone.
+    """
+
+    operation_id: UUID
+    state: Literal["queued", "running", "finished"]
+    outcome: ImproveOutcome | None = None
+    error_class: str | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    result: ImproveResult | None = None
+
+
+async def _finished_improve_row(operation_id: UUID):
+    from sqlalchemy import select
+
+    from cognee.infrastructure.databases.relational import get_relational_engine
+    from cognee.modules.pipelines.models import PipelineRun
+
+    statement = (
+        select(PipelineRun)
+        .where(
+            PipelineRun.pipeline_run_id == operation_id,
+            PipelineRun.operation_name == "improve",
+            PipelineRun.parent_operation_id.is_(None),
+            PipelineRun.outcome.is_not(None),
+        )
+        .order_by(PipelineRun.created_at.desc())
+        .limit(1)
+    )
+    async with get_relational_engine().get_async_session() as session:
+        return (await session.execute(statement)).scalars().first()
 
 
 def get_improve_router() -> APIRouter:
@@ -190,5 +238,59 @@ def get_improve_router() -> APIRouter:
                 status_code=409,
                 content={"error": "An error occurred during graph improvement."},
             )
+
+    @router.get(
+        "/{operation_id}",
+        summary="Improve: where a run stands, by the ticket its request returned",
+        response_model=ImproveTicketState,
+    )
+    async def improve_state(operation_id: UUID, user: User = Depends(get_authenticated_user)):
+        """
+        Read one improve run's state by its ``operation_id``, the ticket every
+        ``POST /v1/improve`` response carries. Ask with ``run_in_background``
+        and check here, rather than holding the request open while the run
+        waits for the dataset's lock behind other improves.
+
+        ## Response
+        `state` is `queued`, `running` or `finished`; a finished run has an
+        `outcome` (`succeeded`, `failed` or `noop`). While this server process
+        still holds the run, `result` carries its stages as `POST` returns them.
+
+        ## Error Codes
+        - **404 Not Found**: no run with this ticket is known to the caller: it
+          is someone else's, or the server lost it in a restart before it
+          finished. Request a new improve.
+        """
+        from cognee.modules.improve.tickets import find_ticket
+
+        superuser = bool(getattr(user, "is_superuser", False))
+        held = find_ticket(operation_id)
+        if held is not None:
+            result, owner_id = held
+            if owner_id == user.id or superuser:
+                if not result.finished:
+                    state = "running" if result.started else "queued"
+                    return ImproveTicketState(operation_id=operation_id, state=state, result=result)
+                return ImproveTicketState(
+                    operation_id=operation_id,
+                    state="finished",
+                    outcome=_OUTCOME_OF_STATUS.get(result.status),
+                    result=result,
+                )
+        else:
+            row = await _finished_improve_row(operation_id)
+            if row is not None and (row.user_id == user.id or superuser):
+                return ImproveTicketState(
+                    operation_id=operation_id,
+                    state="finished",
+                    outcome=row.outcome,
+                    error_class=row.error_class,
+                    started_at=row.started_at,
+                    ended_at=row.ended_at,
+                )
+        raise HTTPException(
+            status_code=404,
+            detail="No improve run with this id is known; request a new improve.",
+        )
 
     return router
