@@ -31,13 +31,21 @@ logger = get_logger("delete_data_nodes_and_edges")
 
 
 async def delete_data_nodes_and_edges(
-    dataset_id: UUID, data_id: UUID, user_id: UUID
+    dataset_id: UUID, data_id: UUID, user_id: UUID, *, owner_authorized: bool = False
 ) -> DeletedGraphElements:
-    user = await get_user(user_id)
+    """Delete one data item's graph nodes, edges and vectors in one dataset.
 
-    # Check if user has delete permissions for the dataset before proceeding with deletion of related graph/vector nodes and edges.
-    dataset = await get_authorized_dataset(user, dataset_id, "delete")
-    dataset_id = dataset.id
+    The caller needs "delete" on the dataset. ``owner_authorized=True`` is for
+    the one caller that has already authorized replacing this exact row
+    without it — the memory-only forget behind update(), for a row the user
+    added themselves (``forget_owned_data_memory``) — and skips that check.
+    """
+    if not owner_authorized:
+        user = await get_user(user_id)
+
+        # Check if user has delete permissions for the dataset before proceeding with deletion of related graph/vector nodes and edges.
+        dataset = await get_authorized_dataset(user, dataset_id, "delete")
+        dataset_id = dataset.id
 
     # Graph-provenance graphs carry provenance in the graph (no relational ledger
     # rows). The graph marker is a mode boundary, not a migration signal: marked

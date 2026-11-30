@@ -579,6 +579,34 @@ async def _forget_dataset_memory(dataset_ref: str | UUID, user: Any) -> dict:
 
 
 async def _forget_data_memory(data_id: UUID, dataset_ref: str | UUID, user: Any) -> dict:
+    """The memory-only forget of one data item, for a caller with "delete" on the dataset."""
+    dataset_id = await _resolve_dataset_id(dataset_ref, user)
+    return await _drop_data_memory(data_id, dataset_id, user)
+
+
+async def forget_owned_data_memory(data_id: UUID, dataset_id: UUID, user: Any) -> dict:
+    """The memory-only forget of a row the caller added, without "delete" on the dataset.
+
+    For update() only: replacing a row the caller owns needs "write" and
+    ownership (``may_replace_data``), and its full rebuild drops the row's
+    memory first. Ownership is checked again here, so nothing reaches the
+    drop for a row someone else added. The row and its file stay, as in any
+    memory-only forget; deleting a row still takes "delete".
+    """
+    from cognee.modules.data.exceptions.exceptions import UnauthorizedDataAccessError
+    from cognee.modules.data.methods import owns_data
+
+    if not await owns_data(user.id, data_id, dataset_id):
+        raise UnauthorizedDataAccessError(f"Dataset {dataset_id} not accessible.")
+    async with record_operation("forget", user=user) as operation_context:
+        operation_context.set_user(user)
+        operation_context.set_dataset(dataset_id)
+        return await _drop_data_memory(data_id, dataset_id, user, owner_authorized=True)
+
+
+async def _drop_data_memory(
+    data_id: UUID, dataset_id: UUID, user: Any, *, owner_authorized: bool = False
+) -> dict:
     """Delete only memory (graph + vector) for a single data item, preserving the raw file.
 
     This allows re-cognifying a specific file with different settings
@@ -604,8 +632,6 @@ async def _forget_data_memory(data_id: UUID, dataset_ref: str | UUID, user: Any)
         delete_data_nodes_and_edges,
     )
 
-    dataset_id = await _resolve_dataset_id(dataset_ref, user)
-
     # Same per-dataset lock as pipeline runs: wait for any in-flight pipeline
     # on this dataset and exclude concurrent deletes. The database context comes
     # AFTER the lock — canonical order (dataset lock -> queue slot), SDK-483.
@@ -622,7 +648,9 @@ async def _forget_data_memory(data_id: UUID, dataset_ref: str | UUID, user: Any)
         await remove_dataset_routes(dataset_id, [data_id])
 
         # 1. Delete graph nodes/edges and vector embeddings for this data item
-        deleted_elements = await delete_data_nodes_and_edges(dataset_id, data_id, user.id)
+        deleted_elements = await delete_data_nodes_and_edges(
+            dataset_id, data_id, user.id, owner_authorized=owner_authorized
+        )
 
         # 1b. Remove session entries whose answers used the deleted graph
         # elements, so completions stop asserting the removed content (non-fatal).

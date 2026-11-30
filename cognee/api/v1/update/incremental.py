@@ -2,10 +2,11 @@
 
 Flow (only runs from the update endpoint):
 
-1. Enforce dataset-level "write" AND "delete" permission plus data
-   membership/ownership. Delete too, because this path destroys graph state —
-   the full fallback reaches the same destruction through delete_data, which
-   requires it, so the two branches must not disagree.
+1. Enforce dataset-level "write" permission plus data membership, and
+   either "delete" on the dataset or ownership of the row
+   (``may_replace_data``). Delete or ownership too, because this path destroys
+   graph state — the full fallback in update() reaches the same destruction
+   and asks the same question, so the two branches must not disagree.
 2. Read the OLD processed text from ``Data.raw_data_location`` and the stored
    chunk nodes from the graph, ordered by their position in that text.
 3. STAGE the new content: the input runs through the same loader machinery as
@@ -85,6 +86,7 @@ from cognee.modules.data.methods import (
     get_authorized_dataset,
     get_data,
     is_data_processed,
+    owns_data,
     mark_data_processed,
     merged_external_metadata,
     publish_updated_data,
@@ -689,6 +691,31 @@ async def _repair_unchanged(
     return _unchanged_result(len(shifted), bundle["stored_count"])
 
 
+async def may_delete_dataset(user: User, dataset_id: UUID) -> bool:
+    """Whether the caller holds "delete" on the dataset (denial raises or returns None)."""
+    try:
+        return await get_authorized_dataset(user, dataset_id, "delete") is not None
+    except PermissionDeniedError:
+        return False
+
+
+async def may_replace_data(user: User, dataset_id: UUID, data_id: UUID) -> bool:
+    """Whether a caller who may write the dataset may also replace this row in place.
+
+    Replacing destroys the row's old memory, so it takes more than "write":
+    "delete" on the dataset, as before, or the row being the caller's own
+    (``Data.owner_id``). A key that may add a document may then correct it,
+    without being able to destroy what anyone else added. Without the second
+    rule, the improve loop's session summary — added by the session's key and
+    replaced in place on every later improve — failed from its second
+    publication on for any key that may write but not delete. Deleting a row
+    (forget, delete_data) still takes "delete".
+    """
+    if await may_delete_dataset(user, dataset_id):
+        return True
+    return await owns_data(user.id, data_id, dataset_id)
+
+
 async def incremental_update(
     data_id: UUID,
     data,
@@ -726,18 +753,18 @@ async def incremental_update(
     # back", routing a multi-item update into a full flow that has already
     # unwrapped it.
 
-    # -- Permissions: dataset write + delete + membership + ownership -------- #
-    # Delete as well as write: this path removes chunks, summaries,
-    # chunk-orphaned entities, orphaned entity types and triplet embeddings.
-    # The full fallback path reaches the same destruction through
-    # datasets.delete_data, which requires "delete" — without this check the
-    # permission demanded by update() would depend on which branch it happened
-    # to take, and the faster branch would be the weaker one. Raise the same
-    # exception type delete_data raises for the same denial.
+    # -- Permissions: dataset write + (delete or row ownership) + membership -- #
+    # More than write: this path removes chunks, summaries, chunk-orphaned
+    # entities, orphaned entity types and triplet embeddings. The full fallback
+    # in update() reaches the same destruction and asks may_replace_data too —
+    # otherwise the permission update() demanded would depend on which branch
+    # it happened to take, and the faster branch would be the weaker one.
+    # Raise the same exception type delete_data raises for the same denial.
     try:
         dataset = await get_authorized_dataset(user, dataset_id, "write")
-        await get_authorized_dataset(user, dataset_id, "delete")
     except PermissionDeniedError:
+        raise UnauthorizedDataAccessError(f"Dataset {dataset_id} not accessible.")
+    if not await may_replace_data(user, dataset_id, data_id):
         raise UnauthorizedDataAccessError(f"Dataset {dataset_id} not accessible.")
     dataset_data = await get_dataset_data(dataset.id)
     if not any(item.id == data_id for item in dataset_data):
