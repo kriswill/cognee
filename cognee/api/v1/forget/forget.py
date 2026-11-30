@@ -703,9 +703,12 @@ async def delete_data_memory(
         # invalidates. Evidence gone first only hides facts from review until then.
         await delete_edge_evidence(dataset_id, data_id)
 
-        deleted_elements = await delete_data_nodes_and_edges(
-            dataset_id, data_id, user.id, owner_authorized=owner_authorized
-        )
+        if owner_authorized:
+            deleted_elements = await delete_data_nodes_and_edges(
+                dataset_id, data_id, user.id, owner_authorized=True
+            )
+        else:
+            deleted_elements = await delete_data_nodes_and_edges(dataset_id, data_id, user.id)
 
         # The index: the item's bucket and the dataset's root, which names the
         # item, go by their derived ids (the memory delete above does not reach
@@ -798,9 +801,12 @@ async def _drop_data_memory(
         dataset_lock(dataset_id),
         set_database_global_context_variables(dataset_id, user.id),
     ):
-        deleted_elements = await delete_data_memory(
-            dataset_id, data_id, user, owner_authorized=owner_authorized
-        )
+        if owner_authorized:
+            deleted_elements = await delete_data_memory(
+                dataset_id, data_id, user, owner_authorized=True
+            )
+        else:
+            deleted_elements = await delete_data_memory(dataset_id, data_id, user)
 
         # Remove session entries whose answers used the deleted graph elements,
         # so completions stop asserting the removed content (non-fatal).
