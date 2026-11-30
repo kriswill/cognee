@@ -13,6 +13,7 @@ from .get_dataset_processing_status import get_dataset_processing_status
 from .get_authorized_dataset import get_authorized_dataset
 from .get_authorized_dataset_by_name import get_authorized_dataset_by_name
 from .get_data import get_data
+from .owns_data import owns_data
 from .resolve_data_id import resolve_data_id
 from .get_last_added_data import get_last_added_data
 from .get_unique_dataset_id import get_unique_dataset_id

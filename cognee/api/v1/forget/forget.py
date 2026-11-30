@@ -658,15 +658,19 @@ async def _forget_dataset_memory(dataset_ref: str | UUID, user: Any) -> dict:
     }
 
 
-async def delete_data_memory(dataset_id: UUID, data_id: UUID, user: Any):
+async def delete_data_memory(
+    dataset_id: UUID, data_id: UUID, user: Any, *, owner_authorized: bool = False
+):
     """Delete the memory one data item wrote in a dataset: its graph nodes and edges,
     vector embeddings, edge evidence, routing rows and index bucket. The row, its raw
     file and its pipeline status stay.
 
     Holds the dataset's lock (re-entrant) and database context. Checks the user's
     ``delete`` permission before anything is removed, since callers such as
-    ``judge_stored_lessons`` hold only ``write``. Returns the deleted graph elements
-    (``node_ids``, ``edge_ids``).
+    ``judge_stored_lessons`` hold only ``write``. ``owner_authorized=True`` skips that
+    check: it is for ``forget_owned_data_memory``, which has already confirmed the
+    user added this exact row. Returns the deleted graph elements (``node_ids``,
+    ``edge_ids``).
     """
     from cognee.modules.data.methods.get_authorized_dataset import get_authorized_dataset
     from cognee.modules.graph.methods.delete_data_nodes_and_edges import (
@@ -685,7 +689,8 @@ async def delete_data_memory(dataset_id: UUID, data_id: UUID, user: Any):
     ):
         # Before the routing rows and the evidence: the graph delete below checks it
         # too, but only after those are gone.
-        await get_authorized_dataset(user, dataset_id, "delete")
+        if not owner_authorized:
+            await get_authorized_dataset(user, dataset_id, "delete")
 
         # The routing rows that mirrored the item's bucket and the dataset's root
         # (its text names the item) go first: they live in the default store, which
@@ -698,7 +703,9 @@ async def delete_data_memory(dataset_id: UUID, data_id: UUID, user: Any):
         # invalidates. Evidence gone first only hides facts from review until then.
         await delete_edge_evidence(dataset_id, data_id)
 
-        deleted_elements = await delete_data_nodes_and_edges(dataset_id, data_id, user.id)
+        deleted_elements = await delete_data_nodes_and_edges(
+            dataset_id, data_id, user.id, owner_authorized=owner_authorized
+        )
 
         # The index: the item's bucket and the dataset's root, which names the
         # item, go by their derived ids (the memory delete above does not reach
@@ -739,6 +746,34 @@ async def reset_memory_status(dataset_id: UUID, data_id: UUID) -> None:
 
 
 async def _forget_data_memory(data_id: UUID, dataset_ref: str | UUID, user: Any) -> dict:
+    """The memory-only forget of one data item, for a caller with "delete" on the dataset."""
+    dataset_id = await _resolve_dataset_id(dataset_ref, user)
+    return await _drop_data_memory(data_id, dataset_id, user)
+
+
+async def forget_owned_data_memory(data_id: UUID, dataset_id: UUID, user: Any) -> dict:
+    """The memory-only forget of a row the caller added, without "delete" on the dataset.
+
+    For update() only: replacing a row the caller owns needs "write" and
+    ownership (``may_replace_data``), and its full rebuild drops the row's
+    memory first. Ownership is checked again here, so nothing reaches the
+    drop for a row someone else added. The row and its file stay, as in any
+    memory-only forget; deleting a row still takes "delete".
+    """
+    from cognee.modules.data.exceptions.exceptions import UnauthorizedDataAccessError
+    from cognee.modules.data.methods import owns_data
+
+    if not await owns_data(user.id, data_id, dataset_id):
+        raise UnauthorizedDataAccessError(f"Dataset {dataset_id} not accessible.")
+    async with record_operation("forget", user=user) as operation_context:
+        operation_context.set_user(user)
+        operation_context.set_dataset(dataset_id)
+        return await _drop_data_memory(data_id, dataset_id, user, owner_authorized=True)
+
+
+async def _drop_data_memory(
+    data_id: UUID, dataset_id: UUID, user: Any, *, owner_authorized: bool = False
+) -> dict:
     """Delete only memory (graph + vector) for a single data item, preserving the raw file.
 
     This allows re-cognifying a specific file with different settings
@@ -755,7 +790,6 @@ async def _forget_data_memory(data_id: UUID, dataset_ref: str | UUID, user: Any)
     - Search history: untouched — the document stays, and history is
       attributed per dataset, not per document (see _forget_data_item)
     """
-    dataset_id = await _resolve_dataset_id(dataset_ref, user)
 
     # Same per-dataset lock as pipeline runs: wait for any in-flight pipeline
     # on this dataset and exclude concurrent deletes. The database context comes
@@ -764,7 +798,9 @@ async def _forget_data_memory(data_id: UUID, dataset_ref: str | UUID, user: Any)
         dataset_lock(dataset_id),
         set_database_global_context_variables(dataset_id, user.id),
     ):
-        deleted_elements = await delete_data_memory(dataset_id, data_id, user)
+        deleted_elements = await delete_data_memory(
+            dataset_id, data_id, user, owner_authorized=owner_authorized
+        )
 
         # Remove session entries whose answers used the deleted graph elements,
         # so completions stop asserting the removed content (non-fatal).
