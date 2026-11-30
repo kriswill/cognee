@@ -648,9 +648,12 @@ async def _drop_data_memory(
         await remove_dataset_routes(dataset_id, [data_id])
 
         # 1. Delete graph nodes/edges and vector embeddings for this data item
-        deleted_elements = await delete_data_nodes_and_edges(
-            dataset_id, data_id, user.id, owner_authorized=owner_authorized
-        )
+        if owner_authorized:
+            deleted_elements = await delete_data_nodes_and_edges(
+                dataset_id, data_id, user.id, owner_authorized=True
+            )
+        else:
+            deleted_elements = await delete_data_nodes_and_edges(dataset_id, data_id, user.id)
 
         # 1b. Remove session entries whose answers used the deleted graph
         # elements, so completions stop asserting the removed content (non-fatal).
