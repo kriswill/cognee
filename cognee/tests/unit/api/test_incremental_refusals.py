@@ -629,8 +629,14 @@ async def test_write_without_delete_permission_is_denied(monkeypatch):
             raise PermissionDeniedError("no delete permission")
         return SimpleNamespace(id=dataset_id)
 
+    async def _not_owner(*_args):
+        return False
+
     monkeypatch.setattr(incremental, "get_graph_engine", _get_graph_engine)
     monkeypatch.setattr(incremental, "get_authorized_dataset", _authorize)
+    # Without delete, only the row's own writer may replace it
+    # (test_update_owner_replace.py); this caller did not add the row.
+    monkeypatch.setattr(incremental, "owns_data", _not_owner)
 
     with pytest.raises(UnauthorizedDataAccessError):
         await incremental_update(

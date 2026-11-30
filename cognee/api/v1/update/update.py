@@ -8,10 +8,12 @@ from pydantic import BaseModel
 from cognee.api.v1.add import add
 from cognee.api.v1.cognify import cognify
 from cognee.api.v1.forget import forget
+from cognee.api.v1.forget.forget import forget_owned_data_memory
 from cognee.api.v1.update.incremental import (
     IncrementalUpdateNotPossible,
     RefusalReason,
     incremental_update,
+    may_delete_dataset,
     recorded_chunk_budget,
 )
 from cognee.api.v1.update.result import Fallback, UpdateError, UpdateResult
@@ -105,7 +107,9 @@ async def update(
         dataset_id: UUID of the dataset holding the document (required).
         user: User object for authentication and permissions. Uses default user if None.
               Default user: "default_user@example.com" (created automatically on first use).
-              Users can only access datasets they have permissions for.
+              Users can only access datasets they have permissions for. Replacing a
+              document takes "write" on the dataset and either "delete" on it or
+              ownership of the document (the user who added it); both paths ask the same.
         node_set: Optional list of node identifiers used to organize and filter data points
                  in the knowledge graph. Not an access-control mechanism.
                  update() is a PATCH for document metadata: node_set, and the label,
@@ -353,7 +357,19 @@ async def update(
     # document with no graph that the next cognify() rebuilds from its stored
     # content, not a document that is gone. The row keeps its id, owner and
     # pre-fork legacy id by construction.
-    await forget(data_id=pinned_id, dataset_id=dataset_id, memory_only=True, user=user)
+    # Same question as the chunk-level path (may_replace_data). "delete" on the
+    # dataset goes through forget(), as it always has, and so does a caller who
+    # has neither, whom forget() refuses. A row the caller added themselves is
+    # replaceable on "write" alone; its memory goes through the same
+    # memory-only forget, which checks that ownership again.
+    from cognee.modules.data.methods import owns_data
+
+    if await may_delete_dataset(user, dataset_id) or not await owns_data(
+        user.id, pinned_id, dataset_id
+    ):
+        await forget(data_id=pinned_id, dataset_id=dataset_id, memory_only=True, user=user)
+    else:
+        await forget_owned_data_memory(pinned_id, dataset_id, user)
     # forget() clears the cognify stamp; the add stamp must go too, or the
     # pinned re-add is skipped as already added and the row is never refreshed.
     await reset_data_pipeline_status(pinned_id, dataset_id)
