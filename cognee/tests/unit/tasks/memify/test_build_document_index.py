@@ -62,6 +62,11 @@ def two_document_content(**overrides):
     )
 
 
+async def all_embedded(vector_engine, summaries):
+    """Every stored index node has its vector."""
+    return []
+
+
 def index_texts(content):
     """Each bucket's text by document id, and the root's under ``"root"``."""
     return {
@@ -279,6 +284,7 @@ async def test_only_changed_nodes_are_written_and_everything_else_is_deleted(mon
     monkeypatch.setattr(build_document_index_module, "persist_context_summaries", fake_persist)
     monkeypatch.setattr(build_document_index_module, "persist_context_index_edges", fake_edges)
     monkeypatch.setattr(build_document_index_module, "sync_dataset_routes", fake_sync_routes)
+    monkeypatch.setattr(build_document_index_module, "summaries_without_vectors", all_embedded)
 
     changed = await build_document_index_module.build_document_index(content)
 
@@ -329,6 +335,7 @@ async def test_a_rebuilt_root_relinks_every_surviving_bucket(monkeypatch):
     monkeypatch.setattr(build_document_index_module, "persist_context_summaries", noop)
     monkeypatch.setattr(build_document_index_module, "sync_dataset_routes", noop)
     monkeypatch.setattr(build_document_index_module, "persist_context_index_edges", fake_edges)
+    monkeypatch.setattr(build_document_index_module, "summaries_without_vectors", all_embedded)
 
     changed = await build_document_index_module.build_document_index(content)
 
@@ -339,6 +346,111 @@ async def test_a_rebuilt_root_relinks_every_surviving_bucket(monkeypatch):
             "summarizes": [(str(beta.id), "d2")],
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_current_node_without_a_vector_is_written_again_with_its_edges(monkeypatch):
+    """A write that stopped between a node and its vector leaves text the build
+    computes again. Text alone would never rewrite it, and the routing mirror,
+    which copies its vector, would fail in every build after."""
+    alpha, beta, root = build_context_summaries(two_document_content())
+    content = two_document_content(
+        existing_summary_texts={
+            str(alpha.id): alpha.text,  # current text, vector never stored
+            str(beta.id): "what the last run wrote",
+            str(root.id): root.text,
+        }
+    )
+    persisted, edges, checked = [], [], []
+
+    async def fake_engine():
+        return SimpleNamespace(graph="graph", vector="vector")
+
+    async def noop(*args, **kwargs):
+        return None
+
+    async def fake_persist(summaries, ctx):
+        persisted.extend(summaries)
+
+    async def fake_edges(edges_by_relationship, engine, ctx=None):
+        edges.append(edges_by_relationship)
+
+    async def only_root_embedded(vector_engine, summaries):
+        assert vector_engine == "vector"
+        checked.extend(summary.id for summary in summaries)
+        return [summary for summary in summaries if summary.id != root.id]
+
+    monkeypatch.setattr(build_document_index_module, "get_unified_engine", fake_engine)
+    monkeypatch.setattr(build_document_index_module, "delete_context_index_nodes", noop)
+    monkeypatch.setattr(build_document_index_module, "safe_delete_context_vectors", noop)
+    monkeypatch.setattr(build_document_index_module, "persist_context_summaries", fake_persist)
+    monkeypatch.setattr(build_document_index_module, "sync_dataset_routes", noop)
+    monkeypatch.setattr(build_document_index_module, "persist_context_index_edges", fake_edges)
+    monkeypatch.setattr(
+        build_document_index_module, "summaries_without_vectors", only_root_embedded
+    )
+
+    changed = await build_document_index_module.build_document_index(content)
+
+    # Only the nodes whose text is current are looked up; the changed one is written anyway.
+    assert checked == [alpha.id, root.id]
+    assert [summary.id for summary in changed] == [beta.id, alpha.id]
+    assert [summary.id for summary in persisted] == [beta.id, alpha.id]
+    assert edges == [
+        {
+            "summarized_in": [(str(beta.id), str(root.id)), (str(alpha.id), str(root.id))],
+            "summarizes": [(str(beta.id), "d2"), (str(alpha.id), "d1")],
+        }
+    ]
+
+
+class IndexStore:
+    """The dataset's store, holding index rows for ``stored`` ids."""
+
+    def __init__(self, stored=(), missing_collection=False):
+        self.stored = {str(item) for item in stored}
+        self.missing_collection = missing_collection
+        self.requests = []
+
+    async def retrieve(self, collection_name, data_point_ids, *, include_vector=False):
+        from cognee.infrastructure.databases.vector.exceptions import CollectionNotFoundError
+
+        self.requests.append((collection_name, list(data_point_ids)))
+        if self.missing_collection:
+            raise CollectionNotFoundError("no collection")
+        return [SimpleNamespace(id=item) for item in data_point_ids if item in self.stored]
+
+
+@pytest.mark.asyncio
+async def test_summaries_without_vectors_names_the_rows_the_store_lacks():
+    alpha, beta, root = build_context_summaries(two_document_content())
+    store = IndexStore(stored=[alpha.id, root.id])
+
+    missing = await persist_module.summaries_without_vectors(store, [alpha, beta, root])
+
+    assert missing == [beta]
+    assert store.requests == [
+        ("GlobalContextSummary_text", [str(alpha.id), str(beta.id), str(root.id)])
+    ]
+
+
+@pytest.mark.asyncio
+async def test_summaries_without_vectors_counts_a_missing_collection_as_no_vectors():
+    alpha, beta, root = build_context_summaries(two_document_content())
+
+    missing = await persist_module.summaries_without_vectors(
+        IndexStore(missing_collection=True), [alpha, root]
+    )
+
+    assert missing == [alpha, root]
+
+
+@pytest.mark.asyncio
+async def test_summaries_without_vectors_asks_nothing_for_no_summaries():
+    store = IndexStore()
+
+    assert await persist_module.summaries_without_vectors(store, []) == []
+    assert store.requests == []
 
 
 # --- deletion ----------------------------------------------------------------
