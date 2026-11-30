@@ -13,7 +13,6 @@ from cognee.api.v1.update.incremental import (
     IncrementalUpdateNotPossible,
     RefusalReason,
     incremental_update,
-    may_delete_dataset,
     recorded_chunk_budget,
 )
 from cognee.api.v1.update.result import Fallback, UpdateError, UpdateResult
@@ -364,9 +363,11 @@ async def update(
     # memory-only forget, which checks that ownership again.
     from cognee.modules.data.methods import owns_data
 
-    if await may_delete_dataset(user, dataset_id) or not await owns_data(
-        user.id, pinned_id, dataset_id
-    ):
+    try:
+        may_delete = await get_authorized_dataset(user, dataset_id, "delete") is not None
+    except PermissionDeniedError:
+        may_delete = False
+    if may_delete or not await owns_data(user.id, pinned_id, dataset_id):
         await forget(data_id=pinned_id, dataset_id=dataset_id, memory_only=True, user=user)
     else:
         await forget_owned_data_memory(pinned_id, dataset_id, user)
