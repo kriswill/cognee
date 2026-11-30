@@ -113,7 +113,7 @@ async def test_concurrent_same_dataset_creation_does_not_raise(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_colliding_foreign_dataset_is_not_returned(monkeypatch):
-    """An id collision with another owner's dataset must error, never leak the row."""
+    """An id collision with another dataset never leaks or touches that row."""
     user = SimpleNamespace(id=uuid4(), tenant_id=None)
     _install_deterministic_dataset_id(monkeypatch)
 
@@ -123,10 +123,35 @@ async def test_colliding_foreign_dataset_is_not_returned(monkeypatch):
     )
     rows_by_id = {dataset_id: foreign_dataset}
 
-    with pytest.raises(IntegrityError):
-        await create_dataset("race_dataset", user, session=_FakeSession(rows_by_id))
+    created = await create_dataset("race_dataset", user, session=_FakeSession(rows_by_id))
 
-    assert rows_by_id == {dataset_id: foreign_dataset}
+    assert created is not foreign_dataset
+    assert created.id != dataset_id
+    assert (created.name, created.owner_id, created.tenant_id) == ("race_dataset", user.id, None)
+    assert rows_by_id[dataset_id] is foreign_dataset
+    assert foreign_dataset.name == "foreign_dataset"
+
+
+@pytest.mark.asyncio
+async def test_a_renamed_datasets_old_name_creates_a_new_dataset(monkeypatch):
+    """A name is a label: renaming a dataset frees its old name for a new one."""
+    user = SimpleNamespace(id=uuid4(), tenant_id=None)
+    _install_deterministic_dataset_id(monkeypatch)
+    rows_by_id = {}
+
+    original = await create_dataset("notes", user, session=_FakeSession(rows_by_id))
+    original.name = "archive"  # a label-only rename: same row, same id
+
+    fresh = await create_dataset("notes", user, session=_FakeSession(rows_by_id))
+
+    assert fresh.id != original.id
+    assert fresh.name == "notes" and fresh.owner_id == user.id
+    assert rows_by_id[original.id] is original and original.name == "archive"
+    assert len(rows_by_id) == 2
+    # Both names now resolve to their own dataset.
+    assert await create_dataset("notes", user, session=_FakeSession(rows_by_id)) is fresh
+    assert await create_dataset("archive", user, session=_FakeSession(rows_by_id)) is original
+    assert len(rows_by_id) == 2
 
 
 @pytest.mark.asyncio
