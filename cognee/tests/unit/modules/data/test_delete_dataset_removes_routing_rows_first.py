@@ -134,3 +134,58 @@ async def test_an_unreachable_routing_store_aborts_before_anything_is_dropped(mo
         await delete_dataset(types.SimpleNamespace(id=dataset_id))
 
     assert steps == [], "the stores and the rows must still be intact so the delete can be retried"
+
+
+@pytest.mark.asyncio
+async def test_the_stores_are_deleted_with_no_session_open(monkeypatch):
+    """The session that reads the dataset's rows closes before the routing,
+    graph and vector deletes, so no pooled connection is held across them."""
+    dataset_id, data_id = uuid4(), uuid4()
+    dataset_database = types.SimpleNamespace(id=uuid4(), dataset_id=dataset_id)
+    open_sessions = []
+    sessions_open_during = {}
+
+    class CountingSession(_FakeSession):
+        async def __aenter__(self):
+            open_sessions.append(self)
+            return self
+
+        async def __aexit__(self, *exc):
+            open_sessions.remove(self)
+            return False
+
+    class FakeRelationalEngine:
+        engine = types.SimpleNamespace(dialect=types.SimpleNamespace(name="postgresql"))
+
+        def get_async_session(self):
+            return CountingSession(dataset_database, [data_id], [])
+
+        async def delete_data_entity(self, data_id, dataset_id):
+            pass
+
+    class RecordingHandler:
+        def __init__(self, layer):
+            self.layer = layer
+
+        async def delete_dataset(self, row):
+            sessions_open_during[self.layer] = len(open_sessions)
+
+    async def remove_dataset_routes(routed_dataset_id, document_ids):
+        sessions_open_during["routing"] = len(open_sessions)
+
+    monkeypatch.setattr(delete_dataset_module, "get_relational_engine", FakeRelationalEngine)
+    monkeypatch.setattr(
+        delete_dataset_module,
+        "get_graph_dataset_database_handler",
+        lambda row: {"handler_instance": RecordingHandler("graph")},
+    )
+    monkeypatch.setattr(
+        delete_dataset_module,
+        "get_vector_dataset_database_handler",
+        lambda row: {"handler_instance": RecordingHandler("vector")},
+    )
+    monkeypatch.setattr(routing, "remove_dataset_routes", remove_dataset_routes)
+
+    await delete_dataset(types.SimpleNamespace(id=dataset_id))
+
+    assert sessions_open_during == {"routing": 0, "graph": 0, "vector": 0}
