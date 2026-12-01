@@ -12,7 +12,6 @@ request that needs a second connection while holding the first cannot finish.
 """
 
 import asyncio
-import json
 import uuid
 
 import httpx
@@ -20,42 +19,16 @@ import pytest
 import pytest_asyncio
 from fastapi import Depends, FastAPI
 
-from cognee.infrastructure.databases.relational.config import get_relational_config
-from cognee.infrastructure.databases.relational.create_relational_engine import (
-    create_relational_engine,
+from cognee.tests.utils.one_connection_pool import (
+    POOL_TIMEOUT_SECONDS,
+    one_connection_relational_engine,
 )
-
-POOL_TIMEOUT_SECONDS = 3
-
-
-def _clear_engine_caches():
-    get_relational_config.cache_clear()
-    create_relational_engine.cache_clear()
 
 
 @pytest_asyncio.fixture
 async def one_connection_engine(tmp_path, monkeypatch):
-    """Every module's get_relational_engine() returns a SQLite engine with a one-connection pool."""
-    monkeypatch.setenv("DB_PROVIDER", "sqlite")
-    monkeypatch.setenv("DB_PATH", str(tmp_path))
-    monkeypatch.setenv("DB_NAME", "auth.db")
-    monkeypatch.setenv(
-        "POOL_ARGS",
-        json.dumps({"pool_size": 1, "max_overflow": 0, "pool_timeout": POOL_TIMEOUT_SECONDS}),
-    )
-    _clear_engine_caches()
-
-    from cognee.infrastructure.databases.relational import get_relational_engine
-
-    engine = get_relational_engine()
-    assert engine.engine.pool.size() == 1
-    await engine.create_database()
-    try:
+    async with one_connection_relational_engine(tmp_path, monkeypatch) as engine:
         yield engine
-    finally:
-        await engine.engine.dispose()
-        monkeypatch.undo()
-        _clear_engine_caches()
 
 
 async def _signed_in_user(engine):
