@@ -30,6 +30,7 @@ from cognee.modules.improve.stages import (
 )
 from cognee.tests.utils.keyless_gate_targets import (
     KEYLESS_GATE_IMPORT_EXCLUSIONS,
+    KEYLESS_GATE_PACKAGE_TARGETS,
     KEYLESS_GATE_PATCH_TARGETS,
 )
 
@@ -75,6 +76,32 @@ def test_keyless_gate_fixture_covers_module_level_llm_available_imports():
 
     patched_modules = {target.rsplit(".", 1)[0] for target in KEYLESS_GATE_PATCH_TARGETS}
     assert importing_modules == patched_modules | KEYLESS_GATE_IMPORT_EXCLUSIONS
+
+
+def test_keyless_gate_fixture_covers_imports_inside_functions():
+    """A gate imported inside a function is read from wherever that import names
+    when it runs. The fixture patches the ``cognee.modules.preflight`` package, so
+    every such import must name the package, not the ``config_preflight``
+    submodule, or a unit test would see the machine's real key again."""
+    gate_names = {name.rsplit(".", 1)[1] for name in KEYLESS_GATE_PACKAGE_TARGETS}
+    package_root = Path(cognee_package_file).resolve().parent
+    bypasses = []
+    for path in package_root.rglob("*.py"):
+        relative = path.relative_to(package_root)
+        if relative.parts[0] == "tests" or relative.parts[:2] == ("modules", "preflight"):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        top_level = set(map(id, tree.body))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.ImportFrom)
+                and id(node) not in top_level
+                and any(alias.name in gate_names for alias in node.names)
+                and node.module != "cognee.modules.preflight"
+            ):
+                bypasses.append(f"{relative}:{node.lineno} imports from {node.module}")
+
+    assert bypasses == []
 
 
 @pytest.mark.parametrize(

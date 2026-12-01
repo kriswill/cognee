@@ -385,6 +385,7 @@ constraint-dependencies = [
 testpaths = ["cognee/tests"]
 markers = [
     "deployment: smoke tests against a deployed cognee instance (cognee/tests/deployment/)",
+    "real_llm_gates: a unit test of the LLM-availability gates or the keyless rerouting; the unit conftest leaves the gates unpatched and GRAPH_EXTRACTOR unset",
 ]
 
 [tool.ruff]
