@@ -765,6 +765,8 @@ def get_datasets_router() -> APIRouter:
         - **label**: Label attached to the data item at upload, if any
         - **external_metadata**: Stored metadata dict (upload-provided keys merged over
           loader-derived ones), if any
+        - **importance_weight**: The item's importance, 0 to 1 (null on rows that
+          predate it, ranked as 0.5)
         - **content_hash**: MD5 hex digest of the ingested payload
 
         ## Error Codes
@@ -837,6 +839,7 @@ def get_datasets_router() -> APIRouter:
                 dataset_id=dataset_id,
                 label=data.label,
                 external_metadata=data.external_metadata,
+                importance_weight=data.importance_weight,
                 data_size=data.data_size,
                 content_hash=data.content_hash,
                 structure=(data.system_metadata or {}).get("structure"),

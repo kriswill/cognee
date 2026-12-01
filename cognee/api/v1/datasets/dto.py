@@ -27,6 +27,9 @@ class DataDTO(OutDTO):
     dataset_id: UUID
     label: str | None = None
     external_metadata: dict | None = None
+    # The item's importance, 0 to 1, which its chunks carry into hybrid ranking.
+    # None on rows written before the column existed (ranked as 0.5).
+    importance_weight: float | None = None
     # Serialized as `dataSize` (OutDTO camel-cases aliases). The UI has always
     # rendered a size column against this row; without the field it read
     # undefined and showed a dash for every file.

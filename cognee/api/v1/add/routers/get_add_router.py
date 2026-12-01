@@ -89,7 +89,10 @@ def get_add_router() -> APIRouter:
                 "the Nth entry applies to the Nth uploaded file (null or {} skips that "
                 "file), and one entry per file is required when any is given. Merged into "
                 "the file's stored external_metadata (your keys win over loader-derived "
-                "ones; 'node_set' is reserved) and returned when listing dataset data."
+                "ones; 'node_set' is reserved) and returned when listing dataset data. "
+                "An entry's importance_weight key (a number from 0 to 1, default 0.5) is the "
+                "item's importance, which hybrid search ranks its chunks by; it is stored "
+                "on the item, not in its metadata, and set when the item is first added."
             ),
         ),
         dlt_config: str | None = Form(
@@ -156,7 +159,10 @@ def get_add_router() -> APIRouter:
         - **external_metadata** (Optional[str]): JSON array of per-item metadata objects,
                  e.g. [{"source": "crm"}, null], paired positionally with the data items
                  (one entry per item; null or {} skips that item). Merged into each
-                 item's stored external_metadata.
+                 item's stored external_metadata. An entry's ``importance_weight`` (0 to 1,
+                 default 0.5) is the item's importance instead: stored on the item, not in
+                 its metadata, set when the item is first added, and used by hybrid
+                 ranking. 422 if it is not a number from 0 to 1.
         - **dlt_config** (Optional[str]): JSON object of options for table sources (CSV
                  files and database connection strings), e.g. {"primary_key": "id"}.
                  An unknown key is rejected with 400.

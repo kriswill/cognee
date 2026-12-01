@@ -10,5 +10,6 @@ from .exceptions import (
     LabelCountMismatchError,
     InvalidLabelsError,
     InvalidExternalMetadataError,
+    InvalidImportanceWeightError,
     ExternalMetadataCountMismatchError,
 )
