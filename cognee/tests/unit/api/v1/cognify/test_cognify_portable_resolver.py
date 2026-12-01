@@ -106,12 +106,14 @@ async def test_the_default_graph_model_is_portable_however_it_is_given(graph_mod
 
 @pytest.mark.asyncio
 async def test_plain_call_is_portable_with_the_settings_it_resolved():
-    resolver, _ = await _resolver_of(chunk_size=1024, early_chunk_indexing=False)
+    # Below every embedding model's input limit, which caps a larger chunk size
+    # (the local model a keyless machine embeds with takes 512 tokens).
+    resolver, _ = await _resolver_of(chunk_size=400, early_chunk_indexing=False)
 
     name, args = resolver.portable
     assert name == cognify_module.PORTABLE_COGNIFY_RESOLVER
     assert resolver.stays_because is None
-    assert args["chunk_size"] == 1024
+    assert args["chunk_size"] == 400
     # Resolved here, not None: a worker must not resolve them from its own state.
     assert isinstance(args["chunks_per_batch"], int)
     assert args["early_chunk_indexing"] is False
