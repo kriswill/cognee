@@ -14,12 +14,11 @@ from cognee.modules.users.models import DatasetDatabase
 async def delete_dataset(dataset: Dataset):
     db_engine = get_relational_engine()
 
+    # Read what the deletes below need, then let the connection go: the
+    # routing, graph and vector stores are deleted with no pooled connection
+    # held (a Ladybug delete waits for the graph's in-flight closes, and file
+    # removal can take a while).
     async with db_engine.get_async_session() as session:
-        if db_engine.engine.dialect.name == "sqlite":
-            # Foreign key constraints are disabled by default in SQLite (for backwards compatibility),
-            # so must be enabled for each database connection/session separately.
-            await session.execute(text("PRAGMA foreign_keys = ON;"))
-
         stmt = select(DatasetDatabase).where(
             DatasetDatabase.dataset_id == dataset.id,
         )
@@ -33,27 +32,22 @@ async def delete_dataset(dataset: Dataset):
             .all()
         )
 
-        # No index build follows a dataset delete, so its routing rows go here,
-        # while the data ids they derive from are still known, and before the
-        # dataset's own stores are dropped: a routing store that cannot be
-        # reached aborts the delete with everything still in place, so it can
-        # be retried, instead of leaving rows and files whose stores are gone.
-        # Imported here: the routing package reads this package, which imports
-        # this module.
-        from cognee.modules.search.dataset_routing import remove_dataset_routes
+    # No index build follows a dataset delete, so its routing rows go here,
+    # while the data ids they derive from are still known, and before the
+    # dataset's own stores are dropped: a routing store that cannot be
+    # reached aborts the delete with everything still in place, so it can
+    # be retried, instead of leaving rows and files whose stores are gone.
+    # Imported here: the routing package reads this package, which imports
+    # this module.
+    from cognee.modules.search.dataset_routing import remove_dataset_routes
 
-        await remove_dataset_routes(dataset.id, data_ids)
+    await remove_dataset_routes(dataset.id, data_ids)
 
-        if dataset_database:
-            graph_dataset_database_handler = get_graph_dataset_database_handler(dataset_database)
-            vector_dataset_database_handler = get_vector_dataset_database_handler(dataset_database)
-            await graph_dataset_database_handler["handler_instance"].delete_dataset(
-                dataset_database
-            )
-            await vector_dataset_database_handler["handler_instance"].delete_dataset(
-                dataset_database
-            )
-        await session.commit()
+    if dataset_database:
+        graph_dataset_database_handler = get_graph_dataset_database_handler(dataset_database)
+        vector_dataset_database_handler = get_vector_dataset_database_handler(dataset_database)
+        await graph_dataset_database_handler["handler_instance"].delete_dataset(dataset_database)
+        await vector_dataset_database_handler["handler_instance"].delete_dataset(dataset_database)
 
     # Files are refcounted by raw_data_location inside delete_data_entity, so
     # content shared with other datasets' rows keeps its file.
