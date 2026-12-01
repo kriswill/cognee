@@ -10,7 +10,6 @@ Test Coverage:
 
 import logging
 import os
-import pathlib
 from contextlib import AsyncExitStack
 from uuid import NAMESPACE_OID, UUID, uuid4, uuid5
 
@@ -37,8 +36,13 @@ from cognee.modules.graph.methods import (
 )
 from cognee.modules.graph.models import Edge, Node
 from cognee.modules.users.methods import get_default_user
+from cognee.tests.utils.run_roots import scratch_path
 
 logger = logging.getLogger(__name__)
+
+# Adding the fixture data embeds it; these tests are about graph rows, not
+# vectors. They passed only after an earlier test had left an engine behind.
+pytestmark = pytest.mark.usefixtures("stand_in_embeddings")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -70,16 +74,10 @@ async def test_get_data_related_nodes_excludes_shared():
     - get_data_related_nodes(dataset_id, data_B_id) returns [Microsoft] only
     - Google is excluded from both (shared node)
     """
-    data_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".data_storage/test_get_data_related_nodes",
-    )
+    data_directory_path = scratch_path(".data_storage", "test_get_data_related_nodes")
     cognee.config.data_root_directory(data_directory_path)
 
-    cognee_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".cognee_system/test_get_data_related_nodes",
-    )
+    cognee_directory_path = scratch_path(".cognee_system", "test_get_data_related_nodes")
     cognee.config.system_root_directory(cognee_directory_path)
 
     await cognee.prune.prune_data()
@@ -214,16 +212,10 @@ async def test_delete_data_nodes_and_edges_removes_from_all_systems():
     # Enable backend access control for multi-user support
     os.environ["ENABLE_BACKEND_ACCESS_CONTROL"] = "True"
 
-    data_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".data_storage/test_delete_data_nodes_edges",
-    )
+    data_directory_path = scratch_path(".data_storage", "test_delete_data_nodes_edges")
     cognee.config.data_root_directory(data_directory_path)
 
-    cognee_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".cognee_system/test_delete_data_nodes_edges",
-    )
+    cognee_directory_path = scratch_path(".cognee_system", "test_delete_data_nodes_edges")
     cognee.config.system_root_directory(cognee_directory_path)
 
     await cognee.prune.prune_data()
@@ -394,16 +386,10 @@ async def test_get_global_data_related_nodes_scopes_by_dataset():
       - `get_global_data_related_nodes(maria, dataset_id=beta)` → []
         (beta's only slug S is co-owned by alfa)
     """
-    data_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".data_storage/test_global_dataset_scoped",
-    )
+    data_directory_path = scratch_path(".data_storage", "test_global_dataset_scoped")
     cognee.config.data_root_directory(data_directory_path)
 
-    cognee_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".cognee_system/test_global_dataset_scoped",
-    )
+    cognee_directory_path = scratch_path(".cognee_system", "test_global_dataset_scoped")
     cognee.config.system_root_directory(cognee_directory_path)
 
     await cognee.prune.prune_data()
@@ -507,16 +493,10 @@ async def test_get_shared_slugs_losing_dataset_anchor():
 
     Expected: only `shared_slug` is returned.
     """
-    data_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".data_storage/test_shared_slugs_detag_anchor",
-    )
+    data_directory_path = scratch_path(".data_storage", "test_shared_slugs_detag_anchor")
     cognee.config.data_root_directory(data_directory_path)
 
-    cognee_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".cognee_system/test_shared_slugs_detag_anchor",
-    )
+    cognee_directory_path = scratch_path(".cognee_system", "test_shared_slugs_detag_anchor")
     cognee.config.system_root_directory(cognee_directory_path)
 
     await cognee.prune.prune_data()
@@ -597,16 +577,10 @@ async def test_get_orphaned_nodeset_labels_for_dataset():
 
     Expected: only `T_only_maria` is returned.
     """
-    data_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".data_storage/test_orphaned_nodeset_labels",
-    )
+    data_directory_path = scratch_path(".data_storage", "test_orphaned_nodeset_labels")
     cognee.config.data_root_directory(data_directory_path)
 
-    cognee_directory_path = os.path.join(
-        pathlib.Path(__file__).parent.parent.parent.parent,
-        ".cognee_system/test_orphaned_nodeset_labels",
-    )
+    cognee_directory_path = scratch_path(".cognee_system", "test_orphaned_nodeset_labels")
     cognee.config.system_root_directory(cognee_directory_path)
 
     await cognee.prune.prune_data()

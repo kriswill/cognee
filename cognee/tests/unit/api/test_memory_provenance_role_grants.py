@@ -8,22 +8,14 @@ subclass tables at once. That only shows up against a real schema.
 """
 
 import asyncio
-import os
-import pathlib
 from uuid import uuid4
 
 import pytest
 
 import cognee
+from cognee.tests.utils.run_roots import scratch_path
 
-_SYSTEM_ROOT = str(
-    pathlib.Path(
-        os.path.join(
-            pathlib.Path(__file__).parent.parent.parent,
-            ".cognee_system/test_memory_provenance_role_grants",
-        )
-    ).resolve()
-)
+_SYSTEM_ROOT = scratch_path(".cognee_system", "test_memory_provenance_role_grants")
 
 
 @pytest.fixture(autouse=True, scope="module")

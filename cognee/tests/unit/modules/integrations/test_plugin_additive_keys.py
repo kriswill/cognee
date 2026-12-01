@@ -9,8 +9,6 @@ two concurrent transactions leave behind.
 """
 
 import asyncio
-import os
-import pathlib
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 from uuid import UUID, uuid4
@@ -20,15 +18,9 @@ import pytest
 from fastapi import FastAPI
 
 import cognee
+from cognee.tests.utils.run_roots import scratch_path
 
-_SYSTEM_ROOT = str(
-    pathlib.Path(
-        os.path.join(
-            pathlib.Path(__file__).parent.parent.parent.parent,
-            ".cognee_system/test_plugin_additive_keys",
-        )
-    ).resolve()
-)
+_SYSTEM_ROOT = scratch_path(".cognee_system", "test_plugin_additive_keys")
 
 PROVISION = "/api/v1/integrations/plugins/claude-code/provision"
 KEYS = "/api/v1/integrations/plugins/claude-code/keys"
