@@ -257,7 +257,10 @@ def resolved_ontology_config(
     config: Config | None, ontology_file_path: str | None = None
 ) -> Config:
     """The ontology configuration the task lists are built with: the caller's,
-    else the one the environment configures."""
+    else the one the environment configures. ``source`` says which; only the
+    environment's gives way to an ontology the dataset names (dataset_ontology)."""
+    from cognee.modules.ontology.dataset_ontology import SOURCE_CALL, SOURCE_ENVIRONMENT
+
     return {
         "ontology_config": {
             "ontology_resolver": get_configured_ontology_resolver(
@@ -265,6 +268,9 @@ def resolved_ontology_config(
             ),
             "ontology_mode": get_configured_ontology_mode(config),
             "authoritative_sources": get_configured_authoritative_sources(config),
+            "source": SOURCE_CALL
+            if config is not None or ontology_file_path
+            else SOURCE_ENVIRONMENT,
         }
     }
 

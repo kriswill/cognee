@@ -9,7 +9,15 @@ serve_state_module = importlib.import_module("cognee.api.v1.serve.state")
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "input_config", [None, {}, {"ontology_config": {}}, {"ontology_config": None}]
+    ("input_config", "source"),
+    [
+        # No config: the environment's choice, which a dataset's ontology overrides.
+        (None, "environment"),
+        # Any config at all is the call's own choice, here "no ontology".
+        ({}, "call"),
+        ({"ontology_config": {}}, "call"),
+        ({"ontology_config": None}, "call"),
+    ],
 )
 @patch.object(serve_state_module, "get_remote_client", return_value=None)
 @patch.object(cognify_module, "get_pipeline_executor")
@@ -25,6 +33,7 @@ async def test_cognify_normalizes_skip_config(
     mock_get_pipeline_executor,
     mock_remote_client,
     input_config,
+    source,
 ):
     mock_get_resolver.return_value = None
     mock_get_default_tasks.return_value = []
@@ -41,6 +50,7 @@ async def test_cognify_normalizes_skip_config(
             "ontology_resolver": None,
             "ontology_mode": "annotate",
             "authoritative_sources": {},
+            "source": source,
         }
     }
 
@@ -73,6 +83,7 @@ async def test_cognify_resolves_per_call_ontology_path(
             "ontology_resolver": resolver,
             "ontology_mode": "annotate",
             "authoritative_sources": {},
+            "source": "call",
         }
     }
 

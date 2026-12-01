@@ -197,10 +197,17 @@ class DatasetCreationPayload(InDTO):
 class DatasetSchemaPayloadDTO(InDTO):
     graph_schema: dict[str, Any] | None = None
     custom_prompt: str | None = None
+    # The key of an ontology the caller uploaded; "" clears the dataset's.
+    ontology_key: str | None = None
+
+
+# _store_dataset_schema's "leave the ontology as it is".
+_ONTOLOGY_UNCHANGED = object()
 
 
 async def _read_dataset_schema(dataset_id: UUID) -> dict[str, Any]:
-    """The GET /schema body: stored graph schema and custom prompt (both None if unset)."""
+    """The GET /schema body: stored graph schema, custom prompt and ontology
+    (each None if unset)."""
     from sqlalchemy import select
 
     from cognee.modules.data.models import DatasetConfiguration
@@ -211,10 +218,17 @@ async def _read_dataset_schema(dataset_id: UUID) -> dict[str, Any]:
             select(DatasetConfiguration).where(DatasetConfiguration.dataset_id == dataset_id)
         )
     if not config:
-        return {"graph_schema": None, "custom_prompt": None}
+        return {
+            "graph_schema": None,
+            "custom_prompt": None,
+            "ontology_key": None,
+            "ontology_owner_id": None,
+        }
     return {
         "graph_schema": config.graph_schema,
         "custom_prompt": config.custom_prompt,
+        "ontology_key": config.ontology_key,
+        "ontology_owner_id": str(config.ontology_owner_id) if config.ontology_owner_id else None,
     }
 
 
@@ -222,8 +236,13 @@ async def _store_dataset_schema(
     dataset_id: UUID,
     graph_schema: dict[str, Any] | None,
     custom_prompt: str | None,
+    ontology: Any = _ONTOLOGY_UNCHANGED,
 ) -> None:
-    """Upsert the dataset configuration row; a None value leaves that column unchanged."""
+    """Upsert the dataset configuration row; a None value leaves that column unchanged.
+
+    ``ontology`` is ``(key, owner id)`` to name one, ``(None, None)`` to clear it,
+    or left out to keep the stored one.
+    """
     from sqlalchemy import select
 
     from cognee.modules.data.models import DatasetConfiguration
@@ -245,7 +264,27 @@ async def _store_dataset_schema(
                 custom_prompt=custom_prompt,
             )
             session.add(config)
+        if ontology is not _ONTOLOGY_UNCHANGED:
+            config.ontology_key, config.ontology_owner_id = ontology
         await session.commit()
+
+
+async def _ontology_to_store(ontology_key: str | None, user: User) -> Any:
+    """What PUT /schema stores for ``ontologyKey``: unchanged when omitted, cleared
+    when empty, else the key with the caller as its owner. Raises
+    OntologyNotFoundError when the caller has uploaded no ontology by that key:
+    uploads are stored per account, so a dataset can only name its own."""
+    if ontology_key is None:
+        return _ONTOLOGY_UNCHANGED
+    key = ontology_key.strip()
+    if not key:
+        return (None, None)
+
+    from cognee.api.v1.ontologies.ontologies import OntologyNotFoundError, OntologyService
+
+    if key not in await OntologyService().list_ontologies(user):
+        raise OntologyNotFoundError(f"Ontology key '{key}' not found")
+    return (key, user.id)
 
 
 class SparqlQueryPayloadDTO(InDTO):
@@ -1293,7 +1332,10 @@ def get_datasets_router() -> APIRouter:
 
     @router.get("/{dataset_id}/schema", response_model=dict)
     async def get_dataset_schema(dataset_id: UUID, user: User = Depends(get_authenticated_user)):
-        """Return the stored graph schema and custom prompt for a dataset.
+        """Return the stored graph schema, custom prompt and ontology for a dataset.
+
+        ``ontology_key`` and ``ontology_owner_id`` name the ontology extraction on the
+        dataset uses when a call names none (see PUT), or are null.
 
         ## Path Parameters
         - **dataset_id** (UUID): UUID of the dataset (from GET /api/v1/datasets).
@@ -1310,7 +1352,7 @@ def get_datasets_router() -> APIRouter:
         payload: DatasetSchemaPayloadDTO,
         user: User = Depends(get_authenticated_user),
     ):
-        """Store or update the graph schema and custom prompt for a dataset.
+        """Store or update the graph schema, custom prompt and ontology for a dataset.
 
         ## Path Parameters
         - **dataset_id** (UUID): UUID of the dataset (from GET /api/v1/datasets).
@@ -1320,13 +1362,36 @@ def get_datasets_router() -> APIRouter:
           dataset; omitting it leaves any existing prompt unchanged.
         - **graphSchema** (Optional[Dict[str, Any]]): JSON graph schema to store for the
           dataset; omitting it leaves any existing schema unchanged.
+        - **ontologyKey** (Optional[str]): Key of an ontology you uploaded (see
+          /v1/ontologies). Extraction on the dataset uses it whenever a call names no
+          ontology of its own, whoever writes: remember, cognify and the cognify runs
+          improve starts. An empty string clears it; omitting it leaves it unchanged.
+
+        ## Error Codes
+        - **404 Not Found**: the dataset does not exist or you may not write to it.
+        - **409 Conflict**: you have uploaded no ontology by that key.
         """
         dataset = await get_authorized_existing_datasets([dataset_id], "write", user)
         if not dataset:
             return JSONResponse(status_code=404, content={"error": "Dataset not found"})
 
+        from cognee.api.v1.ontologies.ontologies import OntologyNotFoundError
+
+        try:
+            ontology = await _ontology_to_store(payload.ontology_key, user)
+        except (OntologyNotFoundError, ValueError):
+            # The same answer cognify gives for a key the caller cannot see.
+            return JSONResponse(
+                status_code=409,
+                content={"error": "No ontology by that key was uploaded by this account."},
+            )
+
+        # The ontology goes along only when the request changes it.
+        ontology_change = {} if ontology is _ONTOLOGY_UNCHANGED else {"ontology": ontology}
         async with dataset_schema_lock(dataset_id):
-            await _store_dataset_schema(dataset_id, payload.graph_schema, payload.custom_prompt)
+            await _store_dataset_schema(
+                dataset_id, payload.graph_schema, payload.custom_prompt, **ontology_change
+            )
         return {"status": "ok"}
 
     @router.patch(

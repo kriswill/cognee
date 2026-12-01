@@ -24,6 +24,10 @@ from cognee.modules.ontology.base_ontology_resolver import BaseOntologyResolver
 from cognee.modules.ontology.construct_data_points_and_edges_with_ontology import (
     construct_data_points_and_edges_with_ontology,
 )
+from cognee.modules.ontology.dataset_ontology import (
+    dataset_ontology_resolver,
+    ontology_chosen_by_call,
+)
 from cognee.modules.ontology.get_default_ontology_resolver import (
     get_configured_ontology_mode,
     get_configured_ontology_resolver,
@@ -284,6 +288,13 @@ async def extract_graph_from_data(
             await callback_result
 
     ontology_resolver = get_configured_ontology_resolver(config)
+    dataset = getattr(ctx, "dataset", None) if ctx else None
+    if dataset is not None and not ontology_chosen_by_call(config):
+        # The call named no ontology: the dataset's own, if it names one, wins
+        # over the environment's (see cognee.modules.ontology.dataset_ontology).
+        dataset_resolver = await dataset_ontology_resolver(dataset.id)
+        if dataset_resolver is not None:
+            ontology_resolver = dataset_resolver
     ontology_mode = get_configured_ontology_mode(config)
 
     task_name = "extract_graph_from_data"

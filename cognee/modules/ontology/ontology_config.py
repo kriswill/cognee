@@ -29,12 +29,18 @@ class OntologyConfig(TypedDict, total=False):
             (from ``ontology_file_path`` or the environment); an explicit
             ``ontology_resolver`` instance keeps the reasoning it was built with.
             Falls back to the ONTOLOGY_REASONING environment value when omitted.
+        source: Where the resolver came from — "call" (the caller named an
+            ontology or turned it off) or "environment" (ONTOLOGY_FILE_PATH, or
+            none). Extraction on a dataset that names an ontology uses it instead
+            of the environment's, never instead of the call's. Omitted, a config
+            that names a resolver counts as the call's (dataset_ontology).
     """
 
     ontology_resolver: BaseOntologyResolver | None
     ontology_mode: str | None
     authoritative_sources: dict[str, str | None] | None
     ontology_reasoning: str | None
+    source: str | None
 
 
 class Config(TypedDict, total=False):
