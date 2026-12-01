@@ -11,6 +11,9 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+
+pytest.importorskip("instructor", reason="the legacy instructor adapters need the instructor extra")
+
 from pydantic import BaseModel
 
 from cognee.infrastructure.llm.structured_output_framework.litellm_instructor.llm.ollama.adapter import (

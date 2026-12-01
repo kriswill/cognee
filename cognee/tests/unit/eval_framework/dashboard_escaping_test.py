@@ -10,6 +10,10 @@ twin (``analysis.dashboard_generator``) must escape these values.
 
 import unittest
 
+import pytest
+
+pytest.importorskip("plotly", reason="the eval dashboard needs plotly (the evals extra)")
+
 from cognee.eval_framework import metrics_dashboard
 from cognee.eval_framework.analysis import dashboard_generator
 

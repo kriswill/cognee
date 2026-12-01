@@ -21,6 +21,9 @@ from cognee.infrastructure.llm.structured_output_framework.litellm_instructor.ll
     _get_llm_client_cached,
     get_llm_client,
 )
+from cognee.tests.utils.environment import requires_instructor
+
+pytestmark = requires_instructor
 
 # Two plain OpenAI configs that differ only by model, so the test can assert the
 # active model changes when a context config is applied.

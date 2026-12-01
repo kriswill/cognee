@@ -1,6 +1,7 @@
 import pytest
 
 from cognee.infrastructure.llm.config import LLMConfig
+from cognee.tests.utils.environment import requires_instructor
 
 
 def test_strip_quotes_from_strings():
@@ -176,6 +177,7 @@ def test_ollama_partial_llm_env_still_raises(monkeypatch):
         LLMConfig(llm_provider="ollama", _env_file=None)
 
 
+@requires_instructor
 def test_instructor_mode_table_and_adapter_wiring():
     """
     Instructor-mode defaults come from one central table, and adapters read from

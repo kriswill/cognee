@@ -11,6 +11,9 @@ from unittest.mock import AsyncMock
 import httpx
 import openai
 import pytest
+
+pytest.importorskip("instructor", reason="the legacy instructor adapters need the instructor extra")
+
 from pydantic import BaseModel
 
 import cognee.infrastructure.llm.config as llm_config_module

@@ -21,8 +21,12 @@ from unittest.mock import patch
 
 import pytest
 
+pytest.importorskip("instructor", reason="the legacy instructor adapters need the instructor extra")
+
 from cognee.infrastructure.llm.LLMGateway import LLMGateway
-from cognee.infrastructure.llm.streaming.stream_completion import stream_text_completion
+from cognee.infrastructure.llm.streaming.stream_completion import (
+    stream_text_completion,
+)
 from cognee.infrastructure.llm.streaming.token_sink import (
     TokenSink,
     active_token_sink,
