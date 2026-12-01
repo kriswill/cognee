@@ -211,7 +211,11 @@ def get_remember_router() -> APIRouter:
                 "file), and one entry per file is required when any is given. Merged into "
                 "the file's stored external_metadata (your keys win over loader-derived "
                 "ones; 'node_set' is reserved). Declared repositories pair it like labels. "
-                "Rejected with session_id or any other content_type."
+                "Rejected with session_id or any other content_type. "
+                "An entry's importance_weight key (a number from 0 to 1, default 0.5) is the "
+                "item's importance, which hybrid search ranks its chunks by; it is stored "
+                "on the item, not in its metadata. Adding the item again sets it again; "
+                "chunks take the new weight when they are next built."
             ),
         ),
         datasetName: str | None = Form(
@@ -405,7 +409,11 @@ def get_remember_router() -> APIRouter:
           e.g. [{"source": "crm"}, null], paired positionally with the uploaded files
           (one entry per file; null or {} skips that file). Merged into each file's
           stored external_metadata. Declared repositories pair it like labels.
-          Rejected with session_id or any other content_type.
+          Rejected with session_id or any other content_type. An entry's
+          ``importance_weight`` (0 to 1, default 0.5) is the item's importance
+          instead: stored on the item, not in its metadata, and used by hybrid
+          ranking. Adding the item again sets it again; chunks take the new weight
+          when they are next built. 422 if it is not a number from 0 to 1.
         - **datasetName** (Optional[str]): Name of the target dataset.
         - **datasetId** (Optional[UUID]): UUID of an existing dataset.
         - **session_id** (Optional[str]): Session to attribute this memory to. When set,

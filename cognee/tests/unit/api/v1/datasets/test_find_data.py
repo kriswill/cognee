@@ -259,6 +259,7 @@ def _row(content_hash: str) -> SimpleNamespace:
         dataset_id=None,
         label=None,
         external_metadata=None,
+        importance_weight=None,
         data_size=42,
         content_hash=content_hash,
         system_metadata=None,
