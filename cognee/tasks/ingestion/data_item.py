@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from cognee.modules.engine.models.node_set import InvalidNodeSetError, validate_node_set_names
 from cognee.tasks.ingestion.exceptions import (
     ExternalMetadataCountMismatchError,
     InvalidExternalMetadataError,
@@ -50,6 +51,22 @@ class DataItem:
 # column, never in external_metadata: the column is what documents and chunks
 # take their weight from, and a second copy in the metadata could disagree with it.
 IMPORTANCE_WEIGHT_KEY = "importance_weight"
+
+# The external_metadata key a part's own node sets travel in over HTTP. Lifted out
+# into DataItem.node_set, which ingest_data combines with the request's node_set
+# (the request's first, then the part's, without repeats) and stores, metadata
+# copy included. Lifting it before the merge is what makes the key safe: left in
+# the entry, the stored copy of the combined set would overwrite it.
+NODE_SET_KEY = "node_set"
+
+
+def _validate_node_set(value: Any, position: int) -> list[str]:
+    """``value`` as a list of node-set names, or InvalidNodeSetError naming the
+    entry (counted from 1)."""
+    try:
+        return validate_node_set_names(value) or []
+    except InvalidNodeSetError as error:
+        raise InvalidNodeSetError(f"external_metadata entry {position}: {error.message}")
 
 
 def _validate_importance_weight(value: Any, position: int) -> float:
@@ -104,20 +121,20 @@ def parse_external_metadata(
 
     Same wire convention as ``labels``: one JSON-encoded string, paired
     positionally with the uploaded files, ``null`` (or ``{}``) to skip a file.
-    ``node_set`` is rejected as a key because ingestion writes the request's
-    node_set into the stored dict after merging, which would silently
-    overwrite it — pass the node_set parameter instead.
 
-    An entry may carry ``importance_weight`` (a number from 0 to 1): the item's
-    importance, which ``pair_labels_with_data`` lifts out of the metadata.
+    Two keys of an entry are the item's own settings rather than metadata, and
+    ``pair_labels_with_data`` lifts them out: ``importance_weight`` (a number
+    from 0 to 1) and ``node_set`` (a list of names, combined with the request's
+    node_set).
 
     Returns None when the field is absent or blank.
 
     Raises:
-        InvalidExternalMetadataError: If the value is not valid JSON, not an
-            array of objects/nulls, or an entry contains the ``node_set`` key.
+        InvalidExternalMetadataError: If the value is not valid JSON or not an
+            array of objects/nulls.
         InvalidImportanceWeightError: If an entry's ``importance_weight`` is not a
             number from 0 to 1.
+        InvalidNodeSetError: If an entry's ``node_set`` is not a list of names.
     """
     if external_metadata is None or not external_metadata.strip():
         return None
@@ -130,11 +147,8 @@ def parse_external_metadata(
     ):
         raise InvalidExternalMetadataError()
     for position, entry in enumerate(parsed, start=1):
-        if entry and "node_set" in entry:
-            raise InvalidExternalMetadataError(
-                "external_metadata entries cannot contain the reserved key 'node_set' — "
-                "use the node_set parameter instead."
-            )
+        if entry and NODE_SET_KEY in entry:
+            _validate_node_set(entry[NODE_SET_KEY], position)
         if entry and IMPORTANCE_WEIGHT_KEY in entry:
             _validate_importance_weight(entry[IMPORTANCE_WEIGHT_KEY], position)
     return parsed
@@ -153,7 +167,7 @@ def pair_labels_with_data(
     be omitted entirely. With no non-empty entry in either list the data is
     returned unchanged; otherwise each provided list's length must match the
     item count — a partial list is ambiguous. A metadata entry's
-    ``importance_weight`` becomes the item's ``importance_weight`` and leaves the
+    ``importance_weight`` and ``node_set`` become the item's own and leave the
     metadata.
 
     Raises:
@@ -189,16 +203,21 @@ def pair_labels_with_data(
         zip(data, normalized_labels, normalized_metadata), start=1
     ):
         weight = None
-        if metadata and IMPORTANCE_WEIGHT_KEY in metadata:
+        node_set = None
+        if metadata and (IMPORTANCE_WEIGHT_KEY in metadata or NODE_SET_KEY in metadata):
             metadata = dict(metadata)
-            weight = _validate_importance_weight(metadata.pop(IMPORTANCE_WEIGHT_KEY), position)
+            if IMPORTANCE_WEIGHT_KEY in metadata:
+                weight = _validate_importance_weight(metadata.pop(IMPORTANCE_WEIGHT_KEY), position)
+            if NODE_SET_KEY in metadata:
+                node_set = _validate_node_set(metadata.pop(NODE_SET_KEY), position)
         items.append(
             DataItem(
                 data=item,
                 label=label,
-                # An entry that carried only the weight leaves no metadata, the
+                # An entry that carried only these keys leaves no metadata, the
                 # same as a null entry: an existing row keeps what it has.
                 external_metadata=metadata or None,
+                node_set=node_set,
                 importance_weight=weight,
             )
         )

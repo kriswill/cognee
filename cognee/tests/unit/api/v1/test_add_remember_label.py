@@ -345,9 +345,10 @@ def test_add_rejects_metadata_count_mismatch(client, files, external_metadata):
         ("source=crm", "not valid JSON"),
         ('{"source": "crm"}', "JSON array of objects"),
         ('["crm"]', "JSON array of objects"),
-        ('[{"node_set": ["x"]}]', "reserved key 'node_set'"),
+        # A part's own node sets are a list of names (see test_add_remember_node_set_per_part).
+        ('[{"node_set": "x"}]', "entry 1: node_set must be a list of names"),
     ],
-    ids=["bare_string", "object_not_array", "non_object_entries", "reserved_node_set"],
+    ids=["bare_string", "object_not_array", "non_object_entries", "node_set_not_a_list"],
 )
 def test_add_rejects_malformed_metadata(client, external_metadata, expected):
     with patch.object(add_pkg, "add", new_callable=AsyncMock) as mock_add:
