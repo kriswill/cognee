@@ -18,6 +18,7 @@ from cognee.infrastructure.utils.run_sync import run_sync
 from cognee.modules.data.models.Data import Data
 from cognee.shared.logging_utils import get_logger
 
+from ..activity import EngineActivity
 from ..ModelBase import Base
 
 logger = get_logger()
@@ -156,6 +157,8 @@ class SQLAlchemyAdapter:
             )
 
         self.sessionmaker = async_sessionmaker(bind=self.engine, expire_on_commit=False)
+        # What /health reads instead of taking a connection (see activity.py).
+        self.activity = EngineActivity(self.engine)
 
     def _configure_sqlite_engine(self) -> None:
         """Install the per-connection setup of a file-based engine (see ``__init__``).

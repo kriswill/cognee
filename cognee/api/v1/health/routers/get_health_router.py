@@ -10,6 +10,17 @@ logger = get_logger(__name__)
 def get_health_router():
     health_router = APIRouter()
 
+    @health_router.get("/live", response_model=dict)
+    async def liveness_check():
+        """
+        Liveness: answers while the server's event loop runs. Touches no
+        database or store, so it tells a server that has stopped answering
+        apart from one whose components are unhealthy (GET /health).
+        """
+        from cognee.version import get_cognee_version
+
+        return {"status": "alive", "version": get_cognee_version()}
+
     @health_router.get("", response_model=dict)
     async def health_check():
         """

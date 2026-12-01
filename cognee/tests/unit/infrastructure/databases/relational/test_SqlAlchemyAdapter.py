@@ -19,6 +19,15 @@ def _make_sqlite_adapter(tmp_path) -> SQLAlchemyAdapter:
 class TestSQLAlchemyAdapterConnectArgs:
     """Verify that connect_args is only passed to create_async_engine when non-empty."""
 
+    @pytest.fixture(autouse=True)
+    def _no_activity_record(self):
+        # The activity record listens on a real Engine's events; these tests
+        # mock create_async_engine and check only its arguments.
+        with patch(
+            "cognee.infrastructure.databases.relational.sqlalchemy.SqlAlchemyAdapter.EngineActivity"
+        ):
+            yield
+
     @patch(
         "cognee.infrastructure.databases.relational.sqlalchemy.SqlAlchemyAdapter.create_async_engine"
     )
