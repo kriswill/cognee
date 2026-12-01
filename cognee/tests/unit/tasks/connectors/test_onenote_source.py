@@ -17,6 +17,10 @@ import dlt
 import fake_onenote
 import httpx
 import pytest
+
+pytest.importorskip(
+    "bs4", reason="the OneNote connector needs beautifulsoup4 (the connectors extra)"
+)
 from dlt.extract.exceptions import InvalidResourceDataTypeMultiplePipes
 from dlt.pipeline.exceptions import PipelineStepFailed
 from fake_onenote import (

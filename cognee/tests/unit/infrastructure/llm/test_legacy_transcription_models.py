@@ -17,6 +17,9 @@ import pytest
 
 import cognee.infrastructure.llm.structured_output_framework.litellm_instructor.llm.get_llm_client as factory
 from cognee.infrastructure.llm.config import LLMConfig
+from cognee.tests.utils.environment import requires_instructor
+
+pytestmark = requires_instructor
 
 # provider, chat model, IMAGE_TRANSCRIBE_MODEL, and the optional SDK the
 # adapter's constructor needs (None when always present).

@@ -2,6 +2,10 @@
 
 import pytest
 
+from cognee.tests.utils.environment import requires_tracing
+
+pytestmark = requires_tracing
+
 
 @pytest.mark.asyncio
 async def test_embed_text_emits_genai_embeddings_span(monkeypatch):

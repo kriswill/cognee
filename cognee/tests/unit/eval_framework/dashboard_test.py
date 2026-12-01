@@ -2,6 +2,10 @@ import json
 import os
 import unittest
 
+import pytest
+
+pytest.importorskip("plotly", reason="the eval dashboard needs plotly (the evals extra)")
+
 from cognee.eval_framework.analysis.dashboard_generator import (
     create_ci_plot,
     create_dashboard,

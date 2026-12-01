@@ -1,6 +1,9 @@
 from dataclasses import asdict
 
 import pytest
+
+pytest.importorskip("instructor", reason="the legacy instructor adapters need the instructor extra")
+
 from pydantic import BaseModel
 
 from cognee.context_global_variables import llm_config as llm_config_ctx

@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from cognee.tests.utils.environment import requires_tracing
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -58,6 +60,7 @@ def test_memory_semconv_constants_exported():
     assert MEMORY_STORE_BACKEND == "memory.store.backend"
 
 
+@requires_tracing
 def test_enable_tracing_sets_up_all_signals():
     """enable_tracing() initialises tracing, metrics, and log bridge without error."""
     pytest.importorskip("opentelemetry")
@@ -78,6 +81,7 @@ def test_enable_tracing_sets_up_all_signals():
     disable_tracing()
 
 
+@requires_tracing
 def test_new_span_emits_memory_operation_retrieve():
     """A search-style span tagged with memory.operation=retrieve is collected."""
     pytest.importorskip("opentelemetry")
@@ -112,6 +116,7 @@ def test_new_span_emits_memory_operation_retrieve():
     assert attrs.get("memory.result.count") == 3
 
 
+@requires_tracing
 def test_new_span_emits_memory_operation_store():
     """A store span tagged with memory.operation=store is collected."""
     pytest.importorskip("opentelemetry")
@@ -137,6 +142,7 @@ def test_new_span_emits_memory_operation_store():
     assert spans[0]["attributes"].get("memory.collection") == "my_dataset"
 
 
+@requires_tracing
 def test_new_span_emits_memory_operation_delete():
     """A delete span tagged with memory.operation=delete is collected."""
     pytest.importorskip("opentelemetry")
@@ -157,6 +163,7 @@ def test_new_span_emits_memory_operation_delete():
     assert spans[0]["attributes"].get("memory.operation") == "delete"
 
 
+@requires_tracing
 def test_new_span_emits_memory_operation_process():
     """A process span tagged with memory.operation=process is collected."""
     pytest.importorskip("opentelemetry")
@@ -236,6 +243,7 @@ def test_metric_names_follow_semconv():
     assert MEMORY_OPERATION_ERRORS == "memory.operation.errors"
 
 
+@requires_tracing
 def test_setup_metrics_returns_meter():
     """setup_metrics() returns a meter when the OTel SDK is available."""
     pytest.importorskip("opentelemetry")
@@ -276,6 +284,7 @@ def test_metric_helpers_accept_calls_after_setup():
 # ---------------------------------------------------------------------------
 
 
+@requires_tracing
 def test_log_bridge_attaches_without_error():
     """setup_log_bridge() attaches an OTel handler to cognee loggers."""
     pytest.importorskip("opentelemetry")
@@ -301,6 +310,7 @@ def test_log_bridge_attaches_without_error():
     assert not has_otel_handler_after, "Expected handler removed after shutdown"
 
 
+@requires_tracing
 def test_enable_tracing_wires_log_bridge():
     """enable_tracing() causes cognee logger to gain an OTel handler."""
     pytest.importorskip("opentelemetry")

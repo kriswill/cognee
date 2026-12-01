@@ -28,6 +28,9 @@ which is what these tests pin. Two failure directions matter equally:
 
 import litellm
 import pytest
+
+pytest.importorskip("instructor", reason="the legacy instructor adapters need the instructor extra")
+
 from instructor.core.exceptions import FailedAttempt, InstructorRetryException
 from tenacity import Future as TenacityFuture
 from tenacity import RetryError

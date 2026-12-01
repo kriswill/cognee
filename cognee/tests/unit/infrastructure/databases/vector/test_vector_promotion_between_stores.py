@@ -22,6 +22,7 @@ from uuid import uuid4
 import pytest
 
 from cognee.infrastructure.engine import DataPoint
+from cognee.tests.utils.environment import requires_test_postgres
 
 DIM = 4
 
@@ -220,7 +221,7 @@ async def test_turso_promotes_vectors_between_stores():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not _port_open("localhost", 5432), reason="no local Postgres on 5432")
+@requires_test_postgres()
 async def test_pgvector_promotes_vectors_between_stores():
     asyncpg = pytest.importorskip("asyncpg")
     pytest.importorskip("pgvector")
