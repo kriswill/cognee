@@ -41,7 +41,7 @@ from cognee.modules.observability import (
     OtelStatusCode,
     new_span,
 )
-from cognee.modules.operations import record_operation
+from cognee.modules.operations import finish_operation, record_operation
 from cognee.modules.pipelines.exceptions import AfterRunHookError
 from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (
     resolve_authorized_user_datasets,
@@ -2492,8 +2492,6 @@ async def _remember_inner(
             operation_context.set_session_ids(session_ids)
 
         if run_in_background:
-            # outcome="succeeded" on this row means "accepted and started"
-            # (SDK-399: background launches record the launch, not the work).
             operation_context.set_background(True)
             # Background runs must not depend on caller/request-scoped stream lifetimes.
             # Materialize stream-like inputs into owned in-memory buffers up front.
@@ -2501,14 +2499,51 @@ async def _remember_inner(
 
             data = await materialize_stream_for_background(data)
 
+            # The row describes the finished add + cognify (+ improve), not the
+            # launch, as improve()'s background row does: written when the
+            # work ends, with its outcome, end time and the tokens it spent.
+            # Without it the row read "started" forever, its duration was the
+            # launch's and its tokens were none.
+            operation_context.defer_close()
+            closed = False
+
+            async def _close(error: BaseException | None) -> None:
+                nonlocal closed
+                if not closed:
+                    closed = True
+                    await finish_operation(operation_context, error=error)
+
             async def _remember_background():
+                error: BaseException | None = None
                 try:
                     await _run()
+                    # In the background a failed cognify run does not raise (see
+                    # _run); it lands on the result, and the row says so too.
+                    if result.status == "errored":
+                        from cognee.modules.pipelines.models import OperationOutcome
+
+                        operation_context.set_outcome(OperationOutcome.FAILED)
                 except Exception as exc:
+                    error = exc
                     result._fail(exc)
                     logger.exception("Background remember failed")
+                except BaseException as exc:
+                    error = exc
+                    raise
+                finally:
+                    await _close(error)
 
-            result._task = _anchor_background_task(asyncio.create_task(_remember_background()))
+            def _close_unstarted(task: asyncio.Task) -> None:
+                # A task cancelled before its first step never runs its finally,
+                # and with the close deferred the run would have no row at all.
+                if task.cancelled() and not closed:
+                    register_background_task(
+                        asyncio.create_task(_close(asyncio.CancelledError()))
+                    )
+
+            task = asyncio.create_task(_remember_background())
+            task.add_done_callback(_close_unstarted)
+            result._task = _anchor_background_task(task)
             return result
 
         # Blocking mode
