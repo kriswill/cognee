@@ -30,7 +30,9 @@ async def create_dataset(dataset_name: str, user: User, session: AsyncSession) -
     if dataset is None:
         # The first id offered is derived from the name and owner, so that
         # concurrent creations of one new name collide and share one row.
-        dataset_id = await get_unique_dataset_id(dataset_name=dataset_name, user=user)
+        dataset_id = await get_unique_dataset_id(
+            dataset_name=dataset_name, user=user, session=session
+        )
         dataset = Dataset(
             id=dataset_id, name=dataset_name, data=[], owner_id=owner_id, tenant_id=user.tenant_id
         )

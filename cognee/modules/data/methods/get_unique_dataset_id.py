@@ -1,13 +1,16 @@
 from uuid import NAMESPACE_OID, UUID, uuid5
 
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cognee.infrastructure.databases.relational import get_relational_engine
 from cognee.modules.data.models.Dataset import Dataset
 from cognee.modules.users.models import User
 
 
-async def get_unique_dataset_id(dataset_name: str | UUID, user: User) -> UUID:
+async def get_unique_dataset_id(
+    dataset_name: str | UUID, user: User, session: AsyncSession | None = None
+) -> UUID:
     """
     Function returns a unique UUID for dataset based on dataset name, user id and tenant id.
     If dataset with legacy ID exists, return that ID to maintain compatibility.
@@ -68,15 +71,21 @@ async def get_unique_dataset_id(dataset_name: str | UUID, user: User) -> UUID:
         "legacy_dataset_id": _get_legacy_unique_dataset_id(dataset_name=dataset_name, user=user),
     }
 
-    # Check if dataset with legacy_dataset_id exists, if so use that one, else use modern_dataset_id
-    db_engine = get_relational_engine()
-    async with db_engine.get_async_session() as session:
-        legacy_dataset = (
-            await session.execute(
-                select(Dataset).filter(Dataset.id == dataset_id["legacy_dataset_id"])
-            )
-        ).scalar_one_or_none()
+    # Check if dataset with legacy_dataset_id exists, if so use that one, else use modern_dataset_id.
+    # A caller that holds a session passes it: a second session opened while
+    # the first holds a pooled connection needs two connections at once.
+    if session is not None:
+        legacy_exists = await _dataset_exists(session, dataset_id["legacy_dataset_id"])
+    else:
+        async with get_relational_engine().get_async_session() as own_session:
+            legacy_exists = await _dataset_exists(own_session, dataset_id["legacy_dataset_id"])
 
-        if not legacy_dataset:
-            return dataset_id["modern_dataset_id"]
-        return dataset_id["legacy_dataset_id"]
+    if not legacy_exists:
+        return dataset_id["modern_dataset_id"]
+    return dataset_id["legacy_dataset_id"]
+
+
+async def _dataset_exists(session: AsyncSession, dataset_id: UUID) -> bool:
+    return (
+        await session.execute(select(Dataset.id).filter(Dataset.id == dataset_id))
+    ).scalar_one_or_none() is not None
