@@ -33,6 +33,29 @@ logger = get_logger()
 PASSWORD_FINGERPRINT_CLAIM = "pwd"
 
 
+async def load_token_user(user_id):
+    """The user a token names, or None, read in a session that closes before this returns.
+
+    Not ``user_manager.get``: that reads through the request's ``get_user_db``
+    session, a yield dependency whose connection stays checked out, idle in
+    transaction, until the response has been sent. ``get_authenticated_user`` then
+    reads the user again with ``get_user``, which needs a second connection from
+    the same pool, so every cookie or Bearer request held one connection while it
+    waited for another. As many requests at once as the pool has connections
+    each held one, none got a second, and the server answered nothing until the
+    pool timeout (360 s on PostgreSQL) failed them all. ``get_by_token`` closed the
+    same wait for API keys (issue #4197). The user comes back detached, its columns
+    loaded.
+    """
+    from sqlalchemy import select
+
+    from cognee.infrastructure.databases.relational import get_relational_engine
+    from cognee.modules.users.models import User
+
+    async with get_relational_engine().get_async_session() as session:
+        return (await session.execute(select(User).where(User.id == user_id))).scalar()
+
+
 class PasswordBoundJWTStrategy(JWTStrategy[models.UP, models.ID]):
     def _password_fingerprint(self, hashed_password: str | None) -> str:
         """HMAC of the stored password hash, keyed with the token secret."""
@@ -76,8 +99,11 @@ class PasswordBoundJWTStrategy(JWTStrategy[models.UP, models.ID]):
             return None
 
         try:
-            user = await user_manager.get(user_manager.parse_id(user_id))
-        except (exceptions.UserNotExists, exceptions.InvalidID):
+            parsed_id = user_manager.parse_id(user_id)
+        except exceptions.InvalidID:
+            return None
+        user = await load_token_user(parsed_id)
+        if user is None:
             return None
 
         expected = self._password_fingerprint(user.hashed_password)
