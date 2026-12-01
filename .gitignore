@@ -223,6 +223,10 @@ cognee/tests/performance/results
 # Bundled Ladybug extension binaries — populated by
 # scripts/build_ladybug_json_extension.sh, shipped in wheels via hatch artifacts
 cognee_db_workers/ladybug_extensions/**/*.lbug_extension
+# The fork vendors the one binary its unit suite and mini's server load
+# (macOS arm64, for the pinned ladybug); see FORK.md. Every other
+# version and platform is still fetched at release time.
+!cognee_db_workers/ladybug_extensions/v0.22.0/osx_arm64/libjson.lbug_extension
 
 # Local `helm template` output — generated, not checked in
 rendered.yaml
