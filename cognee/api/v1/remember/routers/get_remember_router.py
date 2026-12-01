@@ -162,11 +162,13 @@ def get_remember_router() -> APIRouter:
                 "the Nth entry applies to the Nth uploaded file (null or {} skips that "
                 "file), and one entry per file is required when any is given. Merged into "
                 "the file's stored external_metadata (your keys win over loader-derived "
-                "ones; 'node_set' is reserved). Only supported for normal ingestion — "
+                "ones). Only supported for normal ingestion — "
                 "rejected when combined with session_id or content_type. "
                 "An entry's importance_weight key (a number from 0 to 1, default 0.5) is the "
                 "item's importance, which hybrid search ranks its chunks by; it is stored "
-                "on the item, not in its metadata, and set when the item is first added."
+                "on the item, not in its metadata, and set when the item is first added. "
+                "An entry's node_set key (a list of names) is the item's own node sets, "
+                "added to the request's node_set (the request's first, without repeats)."
             ),
         ),
         datasetName: str | None = Form(
@@ -343,7 +345,9 @@ def get_remember_router() -> APIRouter:
           or content_type. An entry's ``importance_weight`` (0 to 1, default 0.5) is
           the item's importance instead: stored on the item, not in its metadata, set
           when the item is first added, and used by hybrid ranking. 422 if it is not a
-          number from 0 to 1.
+          number from 0 to 1. An entry's ``node_set`` (a list of names) is the item's
+          own node sets, added to the request's node_set (the request's first, without
+          repeats); 400 if it is not a list of names.
         - **datasetName** (Optional[str]): Name of the target dataset.
         - **datasetId** (Optional[UUID]): UUID of an existing dataset.
         - **session_id** (Optional[str]): Session to attribute this memory to. When set,
