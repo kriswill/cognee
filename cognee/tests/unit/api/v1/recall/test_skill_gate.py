@@ -253,6 +253,26 @@ async def test_gate_bypassed_for_explicit_skills_query_type(monkeypatch, api_rec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query_type", [SearchType.CHUNKS, SearchType.CHUNKS_LEXICAL])
+async def test_gate_bypassed_for_pinned_raw_chunk_search(monkeypatch, api_recall_mod, query_type):
+    """A caller who pins CHUNKS or CHUNKS_LEXICAL asks for raw chunks: no SKILLS lane."""
+    user = _make_user()
+    search_calls = []
+    _patch_recall_plumbing(monkeypatch, api_recall_mod, search_calls, [_skill_item()])
+
+    out = await api_recall_mod.recall(
+        query_text="how do I deploy to staging",
+        query_type=query_type,
+        dataset_ids=[uuid4()],
+        auto_route=False,
+        user=user,
+    )
+
+    assert [call.get("query_type") for call in search_calls] == [query_type]
+    assert not [entry for entry in out if getattr(entry, "source", None) == "skills"]
+
+
+@pytest.mark.asyncio
 async def test_gate_failure_never_fails_recall(monkeypatch, api_recall_mod):
     """A gate-lane exception is swallowed; the main lanes still answer."""
     user = _make_user()
