@@ -93,6 +93,12 @@ _CHUNK_LEVEL_TYPES = frozenset(
     }
 )
 
+# The searches that return stored chunks as they are. A caller who pins one asks
+# for raw chunks, so neither the skill gate's extra SKILLS lane nor the warm-up
+# guard's short-circuit applies: a cold or failed graph says nothing about the
+# chunks, which are stored before the graph is built.
+_RAW_CHUNK_TYPES = frozenset({SearchType.CHUNKS, SearchType.CHUNKS_LEXICAL})
+
 
 def _warmup_marker(probe, recall_config) -> ResponseMarkerEntry:
     """The ``source="system"`` item recall returns instead of searching a memory with no graph.
@@ -924,7 +930,7 @@ async def recall(
                             probe.memory_state,
                             local_query_type.value,
                         )
-                    elif not probe.is_warm:
+                    elif not probe.is_warm and query_type not in _RAW_CHUNK_TYPES:
                         logger.info(
                             "Recall warm-up short-circuit: graph readiness is '%s' "
                             "(threshold %d); skipping search.",
@@ -1254,12 +1260,14 @@ async def recall(
             # Deterministic skill gate: a procedural-looking query triggers a
             # concurrent metadata-only SKILLS lookup (one vector search, no
             # LLM call). Additive only — the main lanes never wait on it, and
-            # explicit SKILLS / AGENTIC_COMPLETION calls bypass it.
+            # explicit SKILLS / AGENTIC_COMPLETION calls and pinned raw chunk
+            # searches (CHUNKS, CHUNKS_LEXICAL) bypass it.
             skills_task = None
             if (
                 "graph" in sources
                 and not only_context
                 and query_type not in (SearchType.SKILLS, SearchType.AGENTIC_COMPLETION)
+                and query_type not in _RAW_CHUNK_TYPES
             ):
                 from cognee.api.v1.recall.skill_gate import (
                     DEFAULT_SKILL_GATE_TOP_K,

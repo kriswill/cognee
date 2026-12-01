@@ -448,6 +448,63 @@ async def test_only_context_skips_guard(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query_type", [SearchType.CHUNKS, SearchType.CHUNKS_LEXICAL])
+@pytest.mark.parametrize("state", ["never_built", "build_failed"])
+async def test_pinned_raw_chunk_search_runs_on_a_cold_graph(
+    monkeypatch,
+    api_recall_mod,
+    graph_warmup_mod,
+    recall_config_mod,
+    no_remote_client,
+    stubbed_graph_lane,
+    stub_dataset_auth,
+    query_type,
+    state,
+):
+    """Chunks are stored before the graph is built, so a graph that was never
+    built, or whose build failed, says nothing about them: a caller who pins a
+    raw chunk search gets the search, not the warm-up marker."""
+    _use_config(monkeypatch, recall_config_mod)
+    _stub_probe(monkeypatch, graph_warmup_mod, graph_warmup_mod.WarmupProbe(state, 0))
+
+    out = await api_recall_mod.recall(
+        query_text="q",
+        query_type=query_type,
+        dataset_ids=[uuid4()],
+        auto_route=False,
+        user=_make_user(),
+    )
+
+    assert out == []
+    assert [call["query_type"] for call in stubbed_graph_lane] == [query_type]
+
+
+@pytest.mark.asyncio
+async def test_pinned_graph_search_still_short_circuits_on_a_cold_graph(
+    monkeypatch,
+    api_recall_mod,
+    graph_warmup_mod,
+    recall_config_mod,
+    no_remote_client,
+    stubbed_graph_lane,
+    stub_dataset_auth,
+):
+    _use_config(monkeypatch, recall_config_mod)
+    _stub_count(monkeypatch, graph_warmup_mod, 0)
+
+    out = await api_recall_mod.recall(
+        query_text="q",
+        query_type=SearchType.RAG_COMPLETION,
+        dataset_ids=[uuid4()],
+        auto_route=False,
+        user=_make_user(),
+    )
+
+    assert len(out) == 1 and isinstance(out[0], ResponseMarkerEntry)
+    assert stubbed_graph_lane == []
+
+
+@pytest.mark.asyncio
 async def test_multi_source_cold_graph_returns_empty_not_marker(
     monkeypatch,
     api_recall_mod,
