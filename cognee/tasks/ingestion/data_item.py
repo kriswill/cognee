@@ -1,4 +1,5 @@
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -6,6 +7,7 @@ from uuid import UUID
 from cognee.tasks.ingestion.exceptions import (
     ExternalMetadataCountMismatchError,
     InvalidExternalMetadataError,
+    InvalidImportanceWeightError,
     InvalidLabelsError,
     LabelCountMismatchError,
 )
@@ -36,6 +38,34 @@ class DataItem:
     # server-path gate (ACCEPT_LOCAL_FILE_PATH) does not apply: the caller
     # named a URL, never this path. Only ``resolve_data_directories`` sets it.
     cognee_path: bool = False
+    # The item's own importance, 0 to 1. None takes the call's importance_weight
+    # (add()'s argument, 0.5 by default). Over HTTP it arrives as an
+    # ``importance_weight`` key in the item's external_metadata entry, which
+    # pair_labels_with_data lifts out into this field.
+    importance_weight: float | None = None
+
+
+# The external_metadata key a part's importance travels in over HTTP. Lifted out
+# into DataItem.importance_weight and stored on the Data row's importance_weight
+# column, never in external_metadata: the column is what documents and chunks
+# take their weight from, and a second copy in the metadata could disagree with it.
+IMPORTANCE_WEIGHT_KEY = "importance_weight"
+
+
+def _validate_importance_weight(value: Any, position: int) -> float:
+    """``value`` as a weight from 0 to 1, or InvalidImportanceWeightError naming
+    the entry (counted from 1)."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not 0 <= value <= 1
+    ):
+        raise InvalidImportanceWeightError(
+            f"external_metadata entry {position}: importance_weight must be a number "
+            f"from 0 to 1, got {value!r}."
+        )
+    return float(value)
 
 
 def parse_labels(labels: str | None) -> list[str | None] | None:
@@ -78,11 +108,16 @@ def parse_external_metadata(
     node_set into the stored dict after merging, which would silently
     overwrite it — pass the node_set parameter instead.
 
+    An entry may carry ``importance_weight`` (a number from 0 to 1): the item's
+    importance, which ``pair_labels_with_data`` lifts out of the metadata.
+
     Returns None when the field is absent or blank.
 
     Raises:
         InvalidExternalMetadataError: If the value is not valid JSON, not an
             array of objects/nulls, or an entry contains the ``node_set`` key.
+        InvalidImportanceWeightError: If an entry's ``importance_weight`` is not a
+            number from 0 to 1.
     """
     if external_metadata is None or not external_metadata.strip():
         return None
@@ -94,12 +129,14 @@ def parse_external_metadata(
         entry is None or isinstance(entry, dict) for entry in parsed
     ):
         raise InvalidExternalMetadataError()
-    for entry in parsed:
+    for position, entry in enumerate(parsed, start=1):
         if entry and "node_set" in entry:
             raise InvalidExternalMetadataError(
                 "external_metadata entries cannot contain the reserved key 'node_set' — "
                 "use the node_set parameter instead."
             )
+        if entry and IMPORTANCE_WEIGHT_KEY in entry:
+            _validate_importance_weight(entry[IMPORTANCE_WEIGHT_KEY], position)
     return parsed
 
 
@@ -115,7 +152,9 @@ def pair_labels_with_data(
     (``{}``/``None``) leaves that item's attribute unset, and either list may
     be omitted entirely. With no non-empty entry in either list the data is
     returned unchanged; otherwise each provided list's length must match the
-    item count — a partial list is ambiguous.
+    item count — a partial list is ambiguous. A metadata entry's
+    ``importance_weight`` becomes the item's ``importance_weight`` and leaves the
+    metadata.
 
     Raises:
         LabelCountMismatchError: If any label is provided and the counts differ.
@@ -145,7 +184,22 @@ def pair_labels_with_data(
         normalized_labels = [None] * item_count
     if not has_metadata:
         normalized_metadata = [None] * item_count
-    return [
-        DataItem(data=item, label=label, external_metadata=metadata)
-        for item, label, metadata in zip(data, normalized_labels, normalized_metadata)
-    ]
+    items = []
+    for position, (item, label, metadata) in enumerate(
+        zip(data, normalized_labels, normalized_metadata), start=1
+    ):
+        weight = None
+        if metadata and IMPORTANCE_WEIGHT_KEY in metadata:
+            metadata = dict(metadata)
+            weight = _validate_importance_weight(metadata.pop(IMPORTANCE_WEIGHT_KEY), position)
+        items.append(
+            DataItem(
+                data=item,
+                label=label,
+                # An entry that carried only the weight leaves no metadata, the
+                # same as a null entry: an existing row keeps what it has.
+                external_metadata=metadata or None,
+                importance_weight=weight,
+            )
+        )
+    return items

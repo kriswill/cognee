@@ -436,6 +436,7 @@ async def ingest_data(
             item_external_metadata = None
             item_system_metadata = None
             item_node_set = None
+            item_importance_weight = None
 
             if isinstance(data_item, DataItem):
                 current_label = data_item.label
@@ -443,6 +444,7 @@ async def ingest_data(
                 item_external_metadata = data_item.external_metadata
                 item_system_metadata = data_item.system_metadata
                 item_node_set = data_item.node_set
+                item_importance_weight = data_item.importance_weight
 
             effective_node_set = _union_node_sets(node_set, item_node_set)
 
@@ -635,7 +637,15 @@ async def ingest_data(
                     pipeline_status={},
                     token_count=-1,
                     label=current_label,
-                    importance_weight=importance_weight,
+                    # The item's own weight wins over the call's. Like the call's,
+                    # it is set on new rows only: an existing row keeps its weight,
+                    # which its chunks were built with (a re-add of unchanged
+                    # content builds no new chunks). Forget and re-add to change it.
+                    importance_weight=(
+                        item_importance_weight
+                        if item_importance_weight is not None
+                        else importance_weight
+                    ),
                 )
 
                 new_datapoints.append(data_point)

@@ -40,6 +40,7 @@ def _row(index: int) -> SimpleNamespace:
         dataset_id=None,
         label=None,
         external_metadata=None,
+        importance_weight=None,
         data_size=1024 + index,
         content_hash=f"{index:032x}",
         system_metadata=None,
@@ -180,6 +181,14 @@ def test_data_size_is_serialized_with_camel_case_alias(client, monkeypatch, size
     response = client.get(f"/api/v1/datasets/{DATASET_ID}/data?limit=1")
     assert response.status_code == 200
     assert response.json()[0]["dataSize"] == size
+
+
+@pytest.mark.parametrize("weight", [0.9, None])
+def test_the_items_importance_is_listed(client, monkeypatch, weight):
+    monkeypatch.setattr(ROWS[0], "importance_weight", weight)
+    response = client.get(f"/api/v1/datasets/{DATASET_ID}/data?limit=1")
+    assert response.status_code == 200
+    assert response.json()[0]["importanceWeight"] == weight
 
 
 @pytest.mark.parametrize("suffix", ["data", "data/count"])

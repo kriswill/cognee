@@ -93,6 +93,19 @@ class InvalidExternalMetadataError(CogneeValidationError):
         super().__init__(message, name, status_code)
 
 
+class InvalidImportanceWeightError(CogneeValidationError):
+    """An ``importance_weight`` in an external_metadata entry that is not a number
+    from 0 to 1."""
+
+    def __init__(
+        self,
+        message: str = "importance_weight must be a number from 0 to 1.",
+        name: str = "InvalidImportanceWeightError",
+        status_code: int = status.HTTP_422_UNPROCESSABLE_CONTENT,
+    ):
+        super().__init__(message, name, status_code)
+
+
 class ExternalMetadataCountMismatchError(CogneeValidationError):
     def __init__(
         self,
