@@ -391,7 +391,7 @@ async def ingest_data(
                     # resolve it (exact, then legacy) instead of minting a new row
                     # under a legacy value. Unknown pins stay as-is (dlt mints
                     # stable ids through this path deliberately).
-                    resolved_pin = await resolve_data_id(dataset.id, item_data_id)
+                    resolved_pin = await resolve_data_id(dataset.id, item_data_id, session=session)
                     data_id = resolved_pin if resolved_pin is not None else item_data_id
                 else:
                     # Use batch result; fall back to dedup-within-batch or mint new id

@@ -51,7 +51,7 @@ async def get_data(
 
     async with db_engine.get_async_session() as session:
         if dataset_id is not None:
-            resolved_id = await resolve_data_id(dataset_id, data_id)
+            resolved_id = await resolve_data_id(dataset_id, data_id, session=session)
             if resolved_id is None:
                 return None
             data = await session.get(Data, resolved_id)
