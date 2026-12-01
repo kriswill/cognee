@@ -9,22 +9,14 @@ resolving and a real ACL is gone.
 """
 
 import asyncio
-import os
-import pathlib
 from uuid import uuid4
 
 import pytest
 
 import cognee
+from cognee.tests.utils.run_roots import scratch_path
 
-_SYSTEM_ROOT = str(
-    pathlib.Path(
-        os.path.join(
-            pathlib.Path(__file__).parent.parent.parent,
-            ".cognee_system/test_agents_follow_their_parent",
-        )
-    ).resolve()
-)
+_SYSTEM_ROOT = scratch_path(".cognee_system", "test_agents_follow_their_parent")
 
 
 @pytest.fixture(autouse=True, scope="module")

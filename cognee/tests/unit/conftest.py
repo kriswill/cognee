@@ -10,7 +10,8 @@ or ``no such table``. api/test_live_events fails even alone on a clean
 checkout. One session-scoped fixture here makes every shard self-sufficient
 by construction, instead of one copy per directory that happens to need it.
 
-Cheap: SQLite in .cognee_system, migrations run in well under a second.
+Cheap: SQLite in the run's own system root (below), migrations run in well
+under a second.
 Tests that never touch the relational database are unaffected.
 """
 
@@ -21,11 +22,19 @@ from contextlib import ExitStack
 from unittest.mock import patch
 
 import pytest
+from dotenv import dotenv_values
 
+import cognee
+from cognee.base_config import get_base_config
+from cognee.shared.env_file import load_env_file
 from cognee.tests.utils.keyless_gate_targets import (
     KEYLESS_GATE_PACKAGE_TARGETS,
     KEYLESS_GATE_PATCH_TARGETS,
 )
+from cognee.tests.utils.run_roots import ROOT_DIRECTORIES, remove_run_root, scratch_path
+
+# A fixture: importing it here offers it to every unit test by name.
+from cognee.tests.utils.stand_in_embeddings import stand_in_embeddings
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +45,54 @@ logger = logging.getLogger(__name__)
 # tests mock the LLM extractor's calls. An explicit value in the environment
 # wins; a test of the "auto" default clears the variable itself.
 os.environ.setdefault("GRAPH_EXTRACTOR", "llm")
+
+# The suite runs on the environment pytest started with, not on a developer's
+# settings file. Importing cognee (the parent conftest does) loads the .env it
+# resolves (COGNEE_ENV_FILE, or a .env in the project) over the environment, so
+# a key or a service URL in it reached the unit tests: a Claude Code session
+# with the Cognee plugin enabled sets COGNEE_ENV_FILE to its key file. Each
+# variable that file set is removed again; the call loads nothing new.
+_loaded_env_file = load_env_file()
+if _loaded_env_file:
+    for _name in dotenv_values(_loaded_env_file):
+        os.environ.pop(_name, None)
+
+# Each run gets its own system, data and cache roots (cognee/tests/utils/
+# run_roots.py says why), unless the environment names them. The base config
+# was read while the parent conftest imported cognee, so it is read again.
+for _variable, _directory in ROOT_DIRECTORIES.items():
+    os.environ.setdefault(_variable, scratch_path(_directory))
+get_base_config.cache_clear()
+
+
+def pytest_unconfigure(config):
+    remove_run_root()
+
+
+def _roots_kept():
+    """Put cognee's roots back as they were, once the code around the yield is done.
+
+    A test (or a module's fixture) that points cognee at roots of its own left
+    them set for every later test, which then read and wrote its databases.
+    """
+    config = get_base_config()
+    system_root, data_root = config.system_root_directory, config.data_root_directory
+    yield
+    config = get_base_config()
+    if config.system_root_directory != system_root:
+        cognee.config.system_root_directory(system_root)
+    if config.data_root_directory != data_root:
+        cognee.config.data_root_directory(data_root)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _roots_put_back_after_each_module():
+    yield from _roots_kept()
+
+
+@pytest.fixture(autouse=True)
+def _roots_put_back_after_each_test():
+    yield from _roots_kept()
 
 
 @pytest.fixture(autouse=True, scope="session")
