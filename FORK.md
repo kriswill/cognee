@@ -1,0 +1,102 @@
+# kriswill/cognee
+
+A fork of [topoteretes/cognee](https://github.com/topoteretes/cognee) that
+carries fixes and features a self-hosted server needs before upstream ships
+them. It is what mini runs (the dotfiles repository pins it in
+`flakes/cognee/pyproject.toml`). This file is the fork's own; upstream has no
+copy of it, so it never conflicts when `custom` moves to a new upstream release.
+
+## Branches
+
+| Branch | What it is | How it changes |
+| --- | --- | --- |
+| `main` | An exact mirror of upstream `main`. | Only by syncing with upstream (`gh repo sync kriswill/cognee -b main`). No commits of our own. |
+| `custom` | The default branch: upstream's latest release tag plus our commits, in a straight line. | Our commits land here, each with its tests. When upstream releases, `custom` is rebuilt on the new tag (below) and force-pushed; every earlier release stays reachable through its tag. |
+| topic branches (`fix/…`, `feat/…`) | Work in progress, when it needs a branch at all. | Rebased onto `custom` and fast-forwarded in, then deleted. |
+
+## Releases
+
+- **Tag:** `v<upstream version>+custom.<n>`, annotated, on `custom`: the first
+  is `v1.6.11+custom.1`. `n` counts up from 1 for each upstream version and
+  starts again at 1 on the next.
+- **GitHub release:** one per tag, titled `cognee <upstream version>+custom.<n>`,
+  marked Latest, with the changes since the previous release (or since the
+  upstream tag, for `+custom.1`) as its notes. The same notes go under
+  Changelog below.
+- **Package version:** stays upstream's (`1.6.11`). `/health` reports it, and
+  the self-hosted dashboard looks up upstream's release notes by it, which a
+  local version label would break. The tag and the deployment's pin say which
+  fork release is running.
+- **Consumers pin the tag:** `cognee = { git = "https://github.com/kriswill/cognee.git", tag = "v1.6.11+custom.1" }`;
+  `uv.lock` records the commit, so a moved tag cannot change a build.
+
+## Cutting a release
+
+1. Run the unit suite on `custom`'s head: `pytest cognee/tests/unit`. Tests
+   that need an extra or a service skip with the reason (see
+   `cognee/tests/README.md`); anything that fails must fail the same way on
+   the previous release.
+2. Add the release's section to Changelog below and commit it.
+3. Tag and publish:
+   `git tag -a v1.6.11+custom.<n> -m "cognee 1.6.11+custom.<n>"`, push `custom`
+   and the tag, then
+   `gh release create v1.6.11+custom.<n> --latest --title "cognee 1.6.11+custom.<n>" --notes-file <section>`.
+
+## Moving to a new upstream release
+
+1. `gh repo sync kriswill/cognee -b main`, then fetch upstream's tags.
+2. Start a branch at the new tag and cherry-pick `custom`'s commits onto it,
+   dropping any that upstream has taken. Resolve conflicts commit by commit.
+3. Run the unit suite as for a release, force-push the result to `custom`,
+   and release it as `v<new version>+custom.1`.
+
+## Changelog
+
+### 1.6.11+custom.1
+
+Based on upstream `v1.6.11`. Everything below is on top of it.
+
+Database connections. A request now holds at most one pooled connection at
+a time, and no connection is held idle across slow work.
+- A cookie or Bearer request's token check reads the user in a session that
+  closes at once (`93cfa42cd`). It used the request's session, held until the
+  response was sent, while `get_authenticated_user` took a second
+  connection. As many requests at once as the pool had connections
+  deadlocked it until the pool timeout.
+- `/health` answers from an in-memory record of recent statements and pool use
+  instead of `SELECT 1` on a pooled connection; each component check has a
+  5 s limit; `GET /health/live` touches nothing (`7f1fbc161`).
+- Adding items with pinned data ids resolves them on the session `ingest_data`
+  holds (`12656023b`); `create_dataset` checks for a legacy id on its own
+  session (`3cf21ba21`); a ledger walk reads each page in its own session
+  (`c94ed5cd2`); a write proposal holds no session across the external
+  statement (`9be305177`); a dataset delete and the legacy-ledger check
+  hold none across store and graph work (`a1836e9fb`, `23d74e389`).
+
+Ontologies.
+- A dataset can name the ontology its extraction uses: `PUT
+  /api/v1/datasets/{id}/schema` takes `ontologyKey` (an ontology the caller
+  uploaded); every write to the dataset that names no ontology uses it,
+  whoever writes, improve's own cognify runs included. Revision
+  `7a3c9e2f4b61` adds the two columns (`7eff443b1`).
+
+Graph, improve and datasets.
+- Ladybug writer ownership is serialized, so a graph-cache eviction cannot
+  open a second writer (`fba781b04`).
+- The global context index rewrites index nodes whose vector was never
+  stored, which used to fail every later improve on the dataset
+  (`294342d92`).
+- A key may replace a document it added itself without `delete` on the
+  dataset, and `update()` keeps the owner routing on its own permission
+  lookup (`438ad5512`, `57ab7378a`).
+- Every improve answers with its run's `operation_id`, and
+  `GET /api/v1/improve/{operation_id}` reads the run's state (`652803cdd`).
+- A dataset renamed away from a name no longer blocks creating a new dataset
+  under it (`2994c83d9`).
+- A background remember writes its activity record when its work ends, with
+  its outcome and tokens (`941ca4079`).
+
+Tests.
+- The unit suite no longer depends on the machine's LLM key
+  (`e90de5701`), and a test whose extra or service is missing skips with
+  the reason instead of failing or stopping collection (`3e61b198a`).
