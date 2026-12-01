@@ -1,15 +1,17 @@
 """A part's importance travels over HTTP as an ``importance_weight`` key in its
-external_metadata entry.
+external_metadata entry, and its own node sets as a ``node_set`` key.
 
-``parse_external_metadata`` checks it is a number from 0 to 1,
+``parse_external_metadata`` checks the weight is a number from 0 to 1,
 ``pair_labels_with_data`` lifts it out of the metadata into
 ``DataItem.importance_weight``, and ``ingest_data`` stores it on a new Data row
 in place of the call's weight. From the row on, the path is the Python
 ``add(importance_weight=...)`` one: documents take the row's weight and chunks
-their document's.
+their document's. The node sets are lifted the same way into ``DataItem.node_set``,
+which ingestion already stores after the request's.
 """
 
 import importlib
+import json
 import math
 import os
 import tempfile
@@ -206,3 +208,31 @@ async def test_the_document_takes_the_rows_weight_as_on_the_python_path():
     )
     (document,) = await classify_documents([row])
     assert document.importance_weight == 0.9
+
+
+# --- a part's own node sets, the same way ------------------------------------
+
+
+def test_a_parts_node_set_is_lifted_out_of_its_metadata_like_the_weight():
+    metadata = [{"node_set": ["kind:lesson"], "source": "notes"}, {"node_set": []}, None]
+    items = pair_labels_with_data(["a", "b", "c"], None, metadata)
+
+    assert [item.node_set for item in items] == [["kind:lesson"], [], None]
+    assert [item.external_metadata for item in items] == [{"source": "notes"}, None, None]
+
+
+@pytest.mark.asyncio
+async def test_a_parts_node_sets_are_stored_after_the_requests():
+    (item,) = pair_labels_with_data(
+        ["a note"], None, [{"node_set": ["kind:lesson", "project"], "importance_weight": 0.8}]
+    )
+    async with _ingest_harness("n1") as engine:
+        await ingest_module.ingest_data(
+            data=item, dataset_name="ds", user=USER, node_set=["project"]
+        )
+        row = await _only_row(engine)
+
+    # The request's first, then the part's, without repeats.
+    assert json.loads(row.node_set) == ["project", "kind:lesson"]
+    assert row.external_metadata["node_set"] == ["project", "kind:lesson"]
+    assert row.importance_weight == 0.8
