@@ -121,7 +121,9 @@ def test_manifest_hash_tracks_code_content(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_directory_with_project_resolves_to_repo_item_plus_documents(tmp_path):
+async def test_directory_with_project_resolves_to_repo_item_plus_documents(tmp_path, llm_key_set):
+    """With an LLM key the documents come back as items of their own; without
+    one they are left out (test_documents_excluded_without_llm_api_key)."""
     from cognee.tasks.ingestion.data_item import DataItem
     from cognee.tasks.ingestion.resolve_data_directories import resolve_data_directories
 

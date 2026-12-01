@@ -4,6 +4,8 @@ raises an exception that is not a ``PyPdfError`` (so a rule listing pypdf's own 
 
 import io
 
+import pypdf
+import pytest
 from pypdf import PdfReader, PdfWriter
 
 TYPE1_FONT = b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
@@ -75,3 +77,23 @@ def extract(data: bytes) -> str:
     return "\n".join(
         page.extract_text() or "" for page in PdfReader(io.BytesIO(data), strict=False).pages
     )
+
+
+def corrupt_case_marks(name: str) -> list:
+    """No marks while the installed pypdf still raises on the case; a skip naming
+    the version once a pypdf release reads it.
+
+    Each case is corrupt only as far as pypdf is concerned: 6.21.4 reads the Type0
+    font without descendants (as garbage text) where 6.21.2 raised, and a PDF that
+    pypdf reads tests nothing about unreadable files.
+    """
+    try:
+        extract(CORRUPT_PDFS[name])
+    # Any kind: these cases exist because pypdf raises errors outside its own family.
+    except Exception:  # noqa: BLE001
+        return []
+    return [
+        pytest.mark.skip(
+            reason=f"pypdf {pypdf.__version__} reads this PDF, so it is not unreadable"
+        )
+    ]
