@@ -1247,8 +1247,13 @@ def test_a_failed_file_keeps_no_version_on_either_path(monkeypatch):
 
 @pytest.mark.parametrize(
     "unreadable",
-    [drive_pdfs.locked_pdf(), *drive_pdfs.CORRUPT_PDFS.values()],
-    ids=["password protected", *drive_pdfs.CORRUPT_PDFS],
+    [
+        pytest.param(drive_pdfs.locked_pdf(), id="password protected"),
+        *(
+            pytest.param(data, id=name, marks=drive_pdfs.corrupt_case_marks(name))
+            for name, data in drive_pdfs.CORRUPT_PDFS.items()
+        ),
+    ],
 )
 def test_a_pdf_that_can_never_be_read_does_not_pin_the_cursor(monkeypatch, unreadable):
     """Issue 6235: two readable files and one unreadable PDF, synced three times."""
