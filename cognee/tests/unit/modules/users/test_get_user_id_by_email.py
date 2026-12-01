@@ -7,8 +7,6 @@ confirms an address outside that.
 """
 
 import asyncio
-import os
-import pathlib
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -16,15 +14,9 @@ import pytest
 
 import cognee
 from cognee.modules.users.methods.get_user_id_by_email import get_user_id_by_email
+from cognee.tests.utils.run_roots import scratch_path
 
-_SYSTEM_ROOT = str(
-    pathlib.Path(
-        os.path.join(
-            pathlib.Path(__file__).parent.parent.parent,
-            ".cognee_system/test_get_user_id_by_email",
-        )
-    ).resolve()
-)
+_SYSTEM_ROOT = scratch_path(".cognee_system", "test_get_user_id_by_email")
 
 
 @pytest.fixture(autouse=True, scope="module")

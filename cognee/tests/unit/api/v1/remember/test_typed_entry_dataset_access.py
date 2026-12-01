@@ -40,6 +40,10 @@ async def _reset_engines():
         cached.cache_clear()
 
 
+# Storing session entries embeds them; these tests are about access, not vectors.
+pytestmark = pytest.mark.usefixtures("stand_in_embeddings")
+
+
 @pytest_asyncio.fixture
 async def env(tmp_path, monkeypatch):
     from cognee.modules.engine.operations.setup import setup

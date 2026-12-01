@@ -6,8 +6,6 @@ agent_usage tests use ignores the statement it is handed.
 """
 
 import asyncio
-import os
-import pathlib
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -15,15 +13,9 @@ import pytest
 
 import cognee
 from cognee.modules.session_lifecycle import agent_usage
+from cognee.tests.utils.run_roots import scratch_path
 
-_SYSTEM_ROOT = str(
-    pathlib.Path(
-        os.path.join(
-            pathlib.Path(__file__).parent.parent.parent,
-            ".cognee_system/test_agent_usage_tenant_scope",
-        )
-    ).resolve()
-)
+_SYSTEM_ROOT = scratch_path(".cognee_system", "test_agent_usage_tenant_scope")
 
 
 @pytest.fixture(autouse=True, scope="module")
