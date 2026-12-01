@@ -263,46 +263,53 @@ async def apply_write_proposal(user_id: UUID, proposal_id: UUID) -> dict[str, An
     from cognee.infrastructure.databases.relational import get_relational_engine
 
     engine = get_relational_engine()
+    # Read the proposal and let the connection go: the connection lookup opens
+    # a session of its own, and the statement runs on an external database for
+    # up to the statement timeout. Holding this session across both needed two
+    # pooled connections at once and kept one idle in transaction meanwhile.
     async with engine.get_async_session() as session:
         row = await _get_owned_proposal(session, user_id, proposal_id)
         if row.status != STATUS_PROPOSED:
             raise ToolError(f"Proposal is '{row.status}', only 'proposed' ones can be applied.")
+        connection_name, sql, estimated_rows = row.connection_name, row.sql, row.estimated_rows
 
-        connection = await get_tool_connection(user_id, row.connection_name)
-        _check_write_gates(connection)
+    connection = await get_tool_connection(user_id, connection_name)
+    _check_write_gates(connection)
 
-        write_engine = get_external_sql_write_engine(
-            connection["connection_string"],
-            connection["provider"],
-            config.text_to_sql_statement_timeout_ms,
-        )
+    write_engine = get_external_sql_write_engine(
+        connection["connection_string"],
+        connection["provider"],
+        config.text_to_sql_statement_timeout_ms,
+    )
 
-        error_message: str | None = None
-        affected = 0
-        try:
-            async with write_engine.connect() as db_connection:
-                result = await db_connection.execute(text(row.sql))
-                affected = result.rowcount
+    error_message: str | None = None
+    affected = 0
+    try:
+        async with write_engine.connect() as db_connection:
+            result = await db_connection.execute(text(sql))
+            affected = result.rowcount
 
-                if affected > config.text_to_sql_max_affected_rows:
-                    await db_connection.rollback()
-                    error_message = (
-                        f"Rolled back: {affected} row(s) affected, cap is "
-                        f"{config.text_to_sql_max_affected_rows}."
-                    )
-                elif row.estimated_rows is not None and affected != row.estimated_rows:
-                    await db_connection.rollback()
-                    error_message = (
-                        f"Rolled back: {affected} row(s) affected but {row.estimated_rows} "
-                        "were estimated at proposal time — the data changed since review. "
-                        "Re-propose to get a fresh estimate."
-                    )
-                else:
-                    await db_connection.commit()
-        except Exception as error:
-            logger.debug("Ignoring exception in apply_write_proposal", exc_info=True)
-            error_message = f"Rolled back: execution failed: {error}"
+            if affected > config.text_to_sql_max_affected_rows:
+                await db_connection.rollback()
+                error_message = (
+                    f"Rolled back: {affected} row(s) affected, cap is "
+                    f"{config.text_to_sql_max_affected_rows}."
+                )
+            elif estimated_rows is not None and affected != estimated_rows:
+                await db_connection.rollback()
+                error_message = (
+                    f"Rolled back: {affected} row(s) affected but {estimated_rows} "
+                    "were estimated at proposal time — the data changed since review. "
+                    "Re-propose to get a fresh estimate."
+                )
+            else:
+                await db_connection.commit()
+    except Exception as error:
+        logger.debug("Ignoring exception in apply_write_proposal", exc_info=True)
+        error_message = f"Rolled back: execution failed: {error}"
 
+    async with engine.get_async_session() as session:
+        row = await _get_owned_proposal(session, user_id, proposal_id)
         row.applied_rows = affected if error_message is None else None
         row.error = error_message
         row.status = STATUS_APPLIED if error_message is None else STATUS_FAILED
