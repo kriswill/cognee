@@ -8,7 +8,7 @@ strategy, which must agree because /auth/login returns one token for both.
 """
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import jwt
@@ -25,25 +25,50 @@ from cognee.modules.users.authentication.password_bound_jwt_strategy import (
 SECRET = "test-secret-0123456789abcdef0123456789"
 AUDIENCE = ["fastapi-users:auth"]
 
+# The users the database holds, by id. read_token looks a token's user up with
+# load_token_user in a session of its own, not through the user manager.
+_STORED_USERS: dict = {}
+
+
+@pytest.fixture(autouse=True)
+def _stored_users():
+    _STORED_USERS.clear()
+
+    async def load(user_id):
+        return _STORED_USERS.get(user_id)
+
+    with patch(
+        "cognee.modules.users.authentication.password_bound_jwt_strategy.load_token_user",
+        side_effect=load,
+    ):
+        yield
+    _STORED_USERS.clear()
+
 
 def _user(hashed_password="hash-v1"):
     return SimpleNamespace(id=uuid4(), hashed_password=hashed_password)
 
 
 def _manager(user):
-    """A user manager that resolves exactly ``user`` and nothing else."""
-
-    async def get(user_id):
-        if user_id != user.id:
-            raise exceptions.UserNotExists()
-        return user
-
-    return SimpleNamespace(get=AsyncMock(side_effect=get), parse_id=lambda value: value)
+    """Stores exactly ``user``. The manager's get() reads through the request's
+    session, which would hold a second connection, so read_token must not use it."""
+    _STORED_USERS[user.id] = user
+    return SimpleNamespace(
+        get=AsyncMock(side_effect=AssertionError("read_token must not use user_manager.get")),
+        parse_id=lambda value: value,
+    )
 
 
 def _manager_by_str(user):
     manager = _manager(user)
-    manager.parse_id = lambda value: user.id if value == str(user.id) else value
+
+    def parse_id(value):
+        try:
+            return type(user.id)(value)
+        except ValueError as error:
+            raise exceptions.InvalidID() from error
+
+    manager.parse_id = parse_id
     return manager
 
 
