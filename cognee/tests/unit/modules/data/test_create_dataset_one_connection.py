@@ -7,45 +7,19 @@ name so needed two connections at once. This test runs it on a real SQLite pool
 of ONE connection, where a second connection can never be had.
 """
 
-import json
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 
-from cognee.infrastructure.databases.relational.config import get_relational_config
-from cognee.infrastructure.databases.relational.create_relational_engine import (
-    create_relational_engine,
-)
-
-
-def _clear_engine_caches():
-    get_relational_config.cache_clear()
-    create_relational_engine.cache_clear()
+from cognee.tests.utils.one_connection_pool import one_connection_relational_engine
 
 
 @pytest_asyncio.fixture
 async def one_connection_engine(tmp_path, monkeypatch):
-    """Every module's get_relational_engine() returns a SQLite engine with a one-connection pool."""
-    monkeypatch.setenv("DB_PROVIDER", "sqlite")
-    monkeypatch.setenv("DB_PATH", str(tmp_path))
-    monkeypatch.setenv("DB_NAME", "datasets.db")
-    monkeypatch.setenv(
-        "POOL_ARGS", json.dumps({"pool_size": 1, "max_overflow": 0, "pool_timeout": 2})
-    )
-    _clear_engine_caches()
-
-    from cognee.infrastructure.databases.relational import get_relational_engine
-
-    engine = get_relational_engine()
-    await engine.create_database()
-    try:
+    async with one_connection_relational_engine(tmp_path, monkeypatch) as engine:
         yield engine
-    finally:
-        await engine.engine.dispose()
-        monkeypatch.undo()
-        _clear_engine_caches()
 
 
 @pytest.mark.asyncio
