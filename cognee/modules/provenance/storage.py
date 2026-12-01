@@ -193,23 +193,24 @@ async def iter_live_with_prefix(prefix: str, page_size: int = 1000) -> AsyncIter
     from the row's own ``last_updated`` (see ``canonical_entity_id``).
     """
     last_entity_id: str | None = None
-    async with get_async_session() as session:
-        while True:
-            statement = select(ProvenanceEntryRow.entity_id, ProvenanceEntryRow.last_updated).where(
-                ProvenanceEntryRow.entity_id.like(f"{prefix}%"),
-                ProvenanceEntryRow.invalidated.is_not(True),
-            )
-            if last_entity_id is not None:
-                statement = statement.where(ProvenanceEntryRow.entity_id > last_entity_id)
-            statement = statement.order_by(ProvenanceEntryRow.entity_id.asc()).limit(page_size)
+    while True:
+        statement = select(ProvenanceEntryRow.entity_id, ProvenanceEntryRow.last_updated).where(
+            ProvenanceEntryRow.entity_id.like(f"{prefix}%"),
+            ProvenanceEntryRow.invalidated.is_not(True),
+        )
+        if last_entity_id is not None:
+            statement = statement.where(ProvenanceEntryRow.entity_id > last_entity_id)
+        statement = statement.order_by(ProvenanceEntryRow.entity_id.asc()).limit(page_size)
+        # One session per page, closed before anything is yielded (see iter_chained).
+        async with get_async_session() as session:
             rows = (await session.execute(statement)).all()
-            if not rows:
-                return
-            for entity_id, last_updated in rows:
-                probe = _IdProbe(entity_id, last_updated)
-                if canonical_entity_id(probe) == entity_id:
-                    yield entity_id
-            last_entity_id = rows[-1][0]
+        if not rows:
+            return
+        for entity_id, last_updated in rows:
+            probe = _IdProbe(entity_id, last_updated)
+            if canonical_entity_id(probe) == entity_id:
+                yield entity_id
+        last_entity_id = rows[-1][0]
 
 
 class _IdProbe:
@@ -250,24 +251,30 @@ async def iter_chained(page_size: int = 1000, dataset_id=None) -> AsyncIterator[
     Keyset pagination on the unique partial index — constant memory no matter
     how large the append-only ledger has grown. ``dataset_id`` narrows the
     stream to that dataset's key namespace (positions are then sparse).
+
+    Each page is read in a session of its own that closes before the page is
+    yielded. A session held across ``yield`` kept its pooled connection idle in
+    transaction for the whole walk: through a streamed /provenance/export
+    download, and through the consumer's own lookups, which then needed a
+    second connection at once (verify reads checksums every 500 entries).
     """
     last_sequence_id: int | None = None
-    async with get_async_session() as session:
-        while True:
-            statement = select(ProvenanceEntryRow).where(
-                ProvenanceEntryRow.sequence_id.is_not(None)
-            )
-            if dataset_id is not None:
-                statement = statement.where(dataset_scope_clause(dataset_id))
-            if last_sequence_id is not None:
-                statement = statement.where(ProvenanceEntryRow.sequence_id > last_sequence_id)
-            statement = statement.order_by(ProvenanceEntryRow.sequence_id.asc()).limit(page_size)
+    while True:
+        statement = select(ProvenanceEntryRow).where(ProvenanceEntryRow.sequence_id.is_not(None))
+        if dataset_id is not None:
+            statement = statement.where(dataset_scope_clause(dataset_id))
+        if last_sequence_id is not None:
+            statement = statement.where(ProvenanceEntryRow.sequence_id > last_sequence_id)
+        statement = statement.order_by(ProvenanceEntryRow.sequence_id.asc()).limit(page_size)
+        async with get_async_session() as session:
             rows = (await session.execute(statement)).scalars().all()
-            if not rows:
-                return
-            for row in rows:
-                yield ProvenanceEntry.from_row(row)
-            last_sequence_id = rows[-1].sequence_id
+            page = [ProvenanceEntry.from_row(row) for row in rows]
+            if rows:
+                last_sequence_id = rows[-1].sequence_id
+        if not page:
+            return
+        for entry in page:
+            yield entry
 
 
 def dataset_scope_clause(dataset_id):
@@ -309,20 +316,23 @@ async def iter_all(page_size: int = 1000, dataset_id=None) -> AsyncIterator[Prov
     ``dataset_id`` narrows the stream to that dataset's key namespace.
     """
     last_entity_id: str | None = None
-    async with get_async_session() as session:
-        while True:
-            statement = select(ProvenanceEntryRow)
-            if dataset_id is not None:
-                statement = statement.where(dataset_scope_clause(dataset_id))
-            if last_entity_id is not None:
-                statement = statement.where(ProvenanceEntryRow.entity_id > last_entity_id)
-            statement = statement.order_by(ProvenanceEntryRow.entity_id.asc()).limit(page_size)
+    while True:
+        statement = select(ProvenanceEntryRow)
+        if dataset_id is not None:
+            statement = statement.where(dataset_scope_clause(dataset_id))
+        if last_entity_id is not None:
+            statement = statement.where(ProvenanceEntryRow.entity_id > last_entity_id)
+        statement = statement.order_by(ProvenanceEntryRow.entity_id.asc()).limit(page_size)
+        # One session per page, closed before anything is yielded (see iter_chained).
+        async with get_async_session() as session:
             rows = (await session.execute(statement)).scalars().all()
-            if not rows:
-                return
-            for row in rows:
-                yield ProvenanceEntry.from_row(row)
-            last_entity_id = rows[-1].entity_id
+            page = [ProvenanceEntry.from_row(row) for row in rows]
+            if rows:
+                last_entity_id = rows[-1].entity_id
+        if not page:
+            return
+        for entry in page:
+            yield entry
 
 
 async def retrieve_all_ids() -> set:
