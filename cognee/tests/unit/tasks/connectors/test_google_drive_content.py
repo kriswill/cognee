@@ -410,7 +410,13 @@ def test_a_pypdf_value_error_is_unreadable(monkeypatch):
         extract_file_content(service, "p", PDF_MIME_TYPE, "a.pdf")
 
 
-@pytest.mark.parametrize("name", list(drive_pdfs.CORRUPT_PDFS))
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(name, id=name, marks=drive_pdfs.corrupt_case_marks(name))
+        for name in drive_pdfs.CORRUPT_PDFS
+    ],
+)
 def test_corrupt_pdf_is_unreadable_and_names_what_pypdf_raised(name):
     data = drive_pdfs.CORRUPT_PDFS[name]
     # What pypdf itself raises, to keep the case honest. The kind depends on the pypdf
