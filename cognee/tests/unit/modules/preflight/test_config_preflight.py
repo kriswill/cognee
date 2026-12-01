@@ -25,6 +25,10 @@ from cognee.modules.preflight import (
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-large"
 
 
+# These test the gates the unit suite's conftest otherwise patches.
+pytestmark = pytest.mark.real_llm_gates
+
+
 def llm(provider="openai", api_key: "str | None" = "sk-test", managed_identity=False):
     return SimpleNamespace(
         llm_provider=provider,

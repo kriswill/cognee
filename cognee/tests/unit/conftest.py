@@ -16,14 +16,26 @@ Tests that never touch the relational database are unaffected.
 
 import asyncio
 import logging
+import os
 from contextlib import ExitStack
 from unittest.mock import patch
 
 import pytest
 
-from cognee.tests.utils.keyless_gate_targets import KEYLESS_GATE_PATCH_TARGETS
+from cognee.tests.utils.keyless_gate_targets import (
+    KEYLESS_GATE_PACKAGE_TARGETS,
+    KEYLESS_GATE_PATCH_TARGETS,
+)
 
 logger = logging.getLogger(__name__)
+
+# The unit suite needs no credentials (cognee/tests/README.md), so cognify's
+# extractor must not depend on whether the machine running it has an LLM key.
+# With none, "auto" resolved to gliner_demo, which tried to install its runtime
+# and has no dry-run estimate, under tests about something else entirely. The
+# tests mock the LLM extractor's calls. An explicit value in the environment
+# wins; a test of the "auto" default clears the variable itself.
+os.environ.setdefault("GRAPH_EXTRACTOR", "llm")
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -61,16 +73,30 @@ def _operation_origin_starts_as_the_sdk():
 
 
 @pytest.fixture(autouse=True)
-def _keyless_gates_see_a_usable_llm():
+def _keyless_gates_see_a_usable_llm(request):
     """Unit tests mock the LLM call itself; the keyless gates must not skip it.
 
-    CI has no key, so tests that mock the downstream LLM call would otherwise
-    take the keyless branch. A meta-test keeps this target list synchronized
-    with module-level ``llm_available`` imports.
+    What the unit suite tests must not depend on whether the machine running it
+    has an LLM key: without one, recall chose another search type. Every gate
+    answers as it does with a usable key (and GRAPH_EXTRACTOR, above, keeps
+    cognify off the keyless extractor). Tests of the gates and the keyless
+    rerouting themselves opt out with ``@pytest.mark.real_llm_gates``, which
+    also clears GRAPH_EXTRACTOR for them. Meta-tests keep the target lists
+    synchronized with the product code's imports.
     """
+    if request.node.get_closest_marker("real_llm_gates"):
+        # A MonkeyPatch of its own, not the monkeypatch fixture: depending on
+        # that fixture would undo it after this fixture's patches, so a test that
+        # monkeypatched a patched gate would restore the mock for later tests.
+        with pytest.MonkeyPatch.context() as env:
+            env.delenv("GRAPH_EXTRACTOR", raising=False)
+            yield
+        return
     with ExitStack() as stack:
         for target in KEYLESS_GATE_PATCH_TARGETS:
             stack.enter_context(patch(target, return_value=True))
+        for target, answer in KEYLESS_GATE_PACKAGE_TARGETS.items():
+            stack.enter_context(patch(target, return_value=answer))
         yield
 
 
