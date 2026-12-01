@@ -13,10 +13,30 @@ from .GraphRelationshipLedger import GraphRelationshipLedger
 BATCH_SIZE = 1000
 
 
-@with_async_session
-async def has_nodes_in_legacy_ledger(nodes: list[Node], session: AsyncSession):
+async def has_nodes_in_legacy_ledger(nodes: list[Node]):
     node_ids = [node.slug for node in nodes]
 
+    # The ledger is read in a session of its own that closes before the graph
+    # is asked to confirm the nodes, so no pooled connection is held, idle in
+    # transaction, across the graph read.
+    legacy_nodes = await _legacy_ledger_nodes(node_ids)
+
+    if len(legacy_nodes) == 0:
+        return [False for __ in nodes]
+
+    if backend_access_control_enabled():
+        confirmed_nodes = await confirm_nodes_in_graph(legacy_nodes)
+        return [node_id in confirmed_nodes for node_id in node_ids]
+    else:
+        found_ids = set()
+        for __, node_id in legacy_nodes:
+            found_ids.add(node_id)
+
+        return [node_id in found_ids for node_id in node_ids]
+
+
+@with_async_session
+async def _legacy_ledger_nodes(node_ids: list, session: AsyncSession) -> list:
     legacy_nodes = []
     for start_index in range(0, len(node_ids), BATCH_SIZE):
         node_id_batch = node_ids[start_index : start_index + BATCH_SIZE]
@@ -39,18 +59,7 @@ async def has_nodes_in_legacy_ledger(nodes: list[Node], session: AsyncSession):
 
         legacy_nodes.extend((await session.execute(query)).all())
 
-    if len(legacy_nodes) == 0:
-        return [False for __ in nodes]
-
-    if backend_access_control_enabled():
-        confirmed_nodes = await confirm_nodes_in_graph(legacy_nodes)
-        return [node_id in confirmed_nodes for node_id in node_ids]
-    else:
-        found_ids = set()
-        for __, node_id in legacy_nodes:
-            found_ids.add(node_id)
-
-        return [node_id in found_ids for node_id in node_ids]
+    return legacy_nodes
 
 
 async def confirm_nodes_in_graph(
