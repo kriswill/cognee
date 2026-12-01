@@ -101,6 +101,7 @@ from cognee.modules.graph.methods.delete_chunks_incremental import (
     edge_endpoints,
 )
 from cognee.modules.ingestion import classify, save_data_to_file
+from cognee.modules.ontology.dataset_ontology import SOURCE_ENVIRONMENT
 from cognee.modules.ontology.get_default_ontology_resolver import (
     get_default_ontology_resolver,
     get_ontology_resolver_from_env,
@@ -392,10 +393,17 @@ def _resolve_extraction_config() -> Config:
     ):
         return {
             "ontology_config": {
-                "ontology_resolver": get_ontology_resolver_from_env(**ontology_config.to_dict())
+                "ontology_resolver": get_ontology_resolver_from_env(**ontology_config.to_dict()),
+                "source": SOURCE_ENVIRONMENT,
             }
         }
-    return {"ontology_config": {"ontology_resolver": get_default_ontology_resolver()}}
+    # The environment's choice, so an ontology the dataset names still applies.
+    return {
+        "ontology_config": {
+            "ontology_resolver": get_default_ontology_resolver(),
+            "source": SOURCE_ENVIRONMENT,
+        }
+    }
 
 
 async def _extraction_step(
