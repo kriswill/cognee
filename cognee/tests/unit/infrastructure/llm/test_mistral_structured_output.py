@@ -9,10 +9,13 @@ import importlib
 import sys
 from types import ModuleType
 
-import instructor
 import litellm
 import pytest
 from pydantic import BaseModel
+
+instructor = pytest.importorskip(
+    "instructor", reason="the legacy instructor adapters need the instructor extra"
+)
 
 ADAPTER_MODULE = (
     "cognee.infrastructure.llm.structured_output_framework.litellm_instructor.llm.mistral.adapter"

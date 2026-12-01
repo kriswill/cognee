@@ -6,6 +6,9 @@ returns HTTP 402 Payment Required.
 from unittest.mock import patch
 
 import pytest
+
+pytest.importorskip("instructor", reason="the legacy instructor adapters need the instructor extra")
+
 from instructor.core import InstructorRetryException
 from pydantic import BaseModel
 

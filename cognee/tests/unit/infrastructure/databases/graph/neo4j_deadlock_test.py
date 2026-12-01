@@ -2,9 +2,14 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+pytest.importorskip("neo4j", reason="the Neo4j adapter needs the neo4j extra")
+
 from neo4j.exceptions import DatabaseUnavailable, Neo4jError
 
-from cognee.infrastructure.databases.graph.neo4j_driver.deadlock_retry import deadlock_retry
+from cognee.infrastructure.databases.graph.neo4j_driver.deadlock_retry import (
+    deadlock_retry,
+)
 
 
 @pytest.mark.asyncio

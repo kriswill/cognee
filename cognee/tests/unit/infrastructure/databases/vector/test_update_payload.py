@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 
 from cognee.infrastructure.engine import DataPoint
+from cognee.tests.utils.environment import requires_test_postgres
 
 
 class PayloadPoint(DataPoint):
@@ -105,7 +106,7 @@ async def test_lancedb_update_payload():
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not _port_open("localhost", 5432), reason="no local Postgres on 5432")
+@requires_test_postgres()
 async def test_pgvector_update_payload():
     # An open port is not enough: a machine can be running Postgres while
     # cognee is installed without the postgres extra, and a bare import here

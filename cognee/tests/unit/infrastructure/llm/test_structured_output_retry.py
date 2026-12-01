@@ -17,6 +17,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+
+pytest.importorskip("instructor", reason="the legacy instructor adapters need the instructor extra")
+
 from pydantic import BaseModel
 
 from cognee.infrastructure.llm.exceptions import LLMQuotaExceededError

@@ -21,6 +21,7 @@ from cognee.infrastructure.llm.azure_identity import get_azure_ad_token_provider
 from cognee.infrastructure.llm.structured_output_framework.litellm_native.native_adapter import (
     NativeLiteLLMAdapter,
 )
+from cognee.tests.utils.environment import requires_instructor
 
 native_factory = importlib.import_module(
     "cognee.infrastructure.llm.structured_output_framework.litellm_native.get_native_client"
@@ -114,6 +115,7 @@ def test_managed_identity_requires_an_endpoint(fake_azure_identity):
         native_factory.get_native_client()
 
 
+@requires_instructor
 def test_instructor_adapter_shares_the_native_token_provider(fake_azure_identity):
     from cognee.infrastructure.llm.structured_output_framework.litellm_instructor.llm.azure_openai.adapter import (
         AzureOpenAIAdapter,

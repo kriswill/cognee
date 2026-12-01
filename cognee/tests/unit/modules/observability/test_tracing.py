@@ -21,6 +21,7 @@ from cognee.modules.observability.tracing import (
     setup_tracing,
     shutdown_tracing,
 )
+from cognee.tests.utils.environment import requires_tracing
 
 # ---------------------------------------------------------------------------
 # Redaction tests
@@ -285,6 +286,7 @@ class TestTracingLifecycle:
     def test_disabled_by_default(self):
         assert not is_tracing_enabled()
 
+    @requires_tracing
     def test_enable_disable(self):
         try:
             import opentelemetry
@@ -311,6 +313,7 @@ class TestTracingLifecycle:
         # Should not raise
         clear_traces()
 
+    @requires_tracing
     def test_full_lifecycle(self):
         try:
             import opentelemetry
@@ -346,6 +349,7 @@ class TestSetupTracing:
     def teardown_method(self):
         shutdown_tracing()
 
+    @requires_tracing
     def test_setup_returns_tracer(self):
         try:
             import opentelemetry
@@ -355,6 +359,7 @@ class TestSetupTracing:
         tracer = setup_tracing()
         assert tracer is not None
 
+    @requires_tracing
     def test_setup_with_console(self):
         try:
             import opentelemetry
@@ -364,6 +369,7 @@ class TestSetupTracing:
         tracer = setup_tracing(console_output=True)
         assert tracer is not None
 
+    @requires_tracing
     def test_exporter_available_after_setup(self):
         try:
             import opentelemetry
