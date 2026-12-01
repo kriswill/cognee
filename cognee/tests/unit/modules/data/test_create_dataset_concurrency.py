@@ -91,7 +91,7 @@ class _CollideAndVanishSession(_FakeSession):
 
 
 def _install_deterministic_dataset_id(monkeypatch):
-    async def fake_get_unique_dataset_id(dataset_name, user):
+    async def fake_get_unique_dataset_id(dataset_name, user, session=None):
         return uuid5(NAMESPACE_OID, f"{dataset_name}{user.id}")
 
     monkeypatch.setattr(create_dataset_module, "get_unique_dataset_id", fake_get_unique_dataset_id)
