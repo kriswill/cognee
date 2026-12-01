@@ -84,6 +84,45 @@ its `.gitignore` exception and the test's constants together.
 
 ## Changelog
 
+### 1.6.11+custom.2
+
+Based on upstream `v1.6.11`, on top of `1.6.11+custom.1`.
+
+Per-part settings over HTTP. Two keys of a part's `external_metadata` entry
+on `POST /api/v1/remember` and `POST /api/v1/add` are the part's own
+settings: they are lifted out of the metadata, so one request can carry
+notes that differ in both.
+- `importance_weight`, a number from 0 to 1 (422 otherwise), is stored on
+  the item in place of the call's 0.5, so its chunks carry it into ranking
+  exactly as the Python `add(importance_weight=...)` does. Like the Python
+  argument, it applies when an item is first added: a re-add keeps the
+  stored weight, which the item's chunks were built with. `GET
+  /api/v1/datasets/{id}/data` lists each item's `importanceWeight`
+  (`4f620623e`).
+- `node_set`, a list of names (400 otherwise), is the part's own node sets,
+  stored after the request's `node_set` without repeats. It was refused as
+  reserved before (`bf2c40eb6`).
+
+Recall.
+- A pinned `CHUNKS` or `CHUNKS_LEXICAL` search returns raw chunks only: the
+  skill gate adds no SKILLS lane to it, and the warm-up guard no longer
+  replaces it with a readiness marker when the graph was never built or its
+  last build failed, which returned no chunks from a store that had them.
+  The partial-state marker during indexing stays (`89be98d35`).
+
+Ladybug's JSON extension ships with the package. The official macOS arm64
+binary the pinned ladybug asks for is committed where the loader looks
+before it downloads, so a fresh home (mini's server, a test run) loads it
+from disk instead of from extension.ladybugdb.com (`ecfcacd37`).
+
+Tests. The unit suite no longer depends on the machine or on earlier runs:
+per-run roots, no developer `.env`, roots put back after tests that move
+them, a stand-in embedding engine where a test embeds only on the way, and
+no files left in the repository (`239b64c70`); two tests stopped assuming
+the machine's LLM key or pypdf release (`6fd651bbb`). With the network
+blocked and an empty home, the suite went from 98 failures and 9 errors to
+none.
+
 ### 1.6.11+custom.1
 
 Based on upstream `v1.6.11`. Everything below is on top of it.
