@@ -252,3 +252,52 @@ async def test_guard_rejection_feeds_back_and_retries(
 
     assert proposal["status"] == "proposed"
     assert calls["count"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(60)
+async def test_apply_needs_one_pooled_connection_at_a_time(
+    monkeypatch, write_enabled, source_db, tmp_path
+):
+    """apply holds no session while it looks up the connection (which opens a
+    session of its own, as get_tool_connection does) or runs the statement."""
+    import cognee.infrastructure.databases.relational as relational_pkg
+    import cognee.modules.tools.connections as connections_mod
+    from cognee.infrastructure.databases.relational.sqlalchemy.SqlAlchemyAdapter import (
+        SQLAlchemyAdapter,
+    )
+
+    adapter = SQLAlchemyAdapter(
+        f"sqlite+aiosqlite:///{tmp_path}/cognee.db",
+        pool_args={"pool_size": 1, "max_overflow": 0, "pool_timeout": 2},
+    )
+    monkeypatch.setattr(connections_mod, "get_relational_engine", lambda: adapter)
+    monkeypatch.setattr(connections_mod, "_table_ready", False)
+    monkeypatch.setattr(relational_pkg, "get_relational_engine", lambda: adapter)
+
+    async def _get_tool_connection(user_id, name):
+        from sqlalchemy import text
+
+        async with adapter.get_async_session() as session:
+            await session.execute(text("SELECT 1"))
+        return {
+            "name": name,
+            "provider": "sqlite",
+            "connection_string": f"sqlite:///{source_db}",
+            "allowed_tables": None,
+            "max_rows": None,
+            "allow_writes": True,
+        }
+
+    monkeypatch.setattr(wp_mod, "get_tool_connection", _get_tool_connection)
+    _mock_llm(monkeypatch, ["UPDATE customers SET country = 'fr' WHERE name = 'acme'"])
+    user_id = uuid4()
+
+    try:
+        proposal = await propose_sql_write(user_id, "source", "acme is in France")
+        applied = await apply_write_proposal(user_id, proposal["proposal_id"])
+    finally:
+        await adapter.engine.dispose()
+
+    assert applied["status"] == "applied"
+    assert applied["applied_rows"] == 1
