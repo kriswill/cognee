@@ -30,12 +30,44 @@ copy of it, so it never conflicts when `custom` moves to a new upstream release.
 - **Consumers pin the tag:** `cognee = { git = "https://github.com/kriswill/cognee.git", tag = "v1.6.11+custom.1" }`;
   `uv.lock` records the commit, so a moved tag cannot change a build.
 
+## Tests
+
+`pytest cognee/tests/unit` needs no LLM key, no service, no network and no
+state from an earlier run:
+
+- A test whose extra or service is missing skips with the reason (see
+  `cognee/tests/README.md`).
+- A test that stores text but is not about vectors embeds it with the
+  `stand_in_embeddings` fixture (`cognee/tests/utils/stand_in_embeddings.py`):
+  deterministic vectors, no model.
+- Each run gets its own system, data and cache roots in a temporary
+  directory (`cognee/tests/utils/run_roots.py`), unless the environment sets
+  them. A test that needs roots of its own takes them from `scratch_path()`,
+  never a fixed directory in the repository, and the unit conftest puts the
+  run's roots back after any test or module that moved them. The package-local
+  defaults and the fixed `cognee/tests/.cognee_system/test_*` directories
+  carried one run's leftovers into the next.
+- The variables a developer's `.env` sets (cognee loads `COGNEE_ENV_FILE` or a
+  project `.env` when it is imported) are removed again before the tests run.
+
+Ladybug 0.22.3's macOS wheel loads its JSON extension at run time, and in
+a fresh home the first graph query downloaded it. The fork commits the
+official macOS arm64 binary at
+`cognee_db_workers/ladybug_extensions/v0.22.0/osx_arm64/`, where the loader
+looks before it would download (upstream fills that directory only at
+release time). The file also ships in the package built from a tag, so
+mini's server loads it from disk too.
+`test_vendored_json_extension.py` checks the bytes against the official
+artifact's sha256, and checks that the installed ladybug still asks for that
+directory. When a ladybug bump changes the directory, replace the file
+(`https://extension.ladybugdb.com/<version>/osx_arm64/json/libjson.lbug_extension`),
+its `.gitignore` exception and the test's constants together.
+
 ## Cutting a release
 
-1. Run the unit suite on `custom`'s head: `pytest cognee/tests/unit`. Tests
-   that need an extra or a service skip with the reason (see
-   `cognee/tests/README.md`); anything that fails must fail the same way on
-   the previous release.
+1. Run the unit suite on `custom`'s head: `pytest cognee/tests/unit`, the
+   fast lane above. Anything that fails must fail the same way on the
+   previous release.
 2. Add the release's section to Changelog below and commit it.
 3. Tag and publish:
    `git tag -a v1.6.11+custom.<n> -m "cognee 1.6.11+custom.<n>"`, push `custom`
