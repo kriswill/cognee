@@ -7,7 +7,6 @@ from enum import Enum
 from io import BytesIO
 
 from pydantic import BaseModel
-from sqlalchemy import text
 
 from cognee.shared.logging_utils import get_logger
 from cognee.version import get_cognee_version
@@ -36,12 +35,33 @@ class HealthResponse(BaseModel):
     components: dict[str, ComponentHealth]
 
 
+# Seconds a component check may take before it reports its component unhealthy,
+# so /health always answers: a check stuck behind a held lock or a busy store
+# no longer holds the response.
+CHECK_TIMEOUT_SECONDS = 5.0
+
+
+async def _within_time_limit(check) -> ComponentHealth:
+    try:
+        return await asyncio.wait_for(check, timeout=CHECK_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        return ComponentHealth(
+            status=HealthStatus.UNHEALTHY,
+            provider="unknown",
+            response_time_ms=int(CHECK_TIMEOUT_SECONDS * 1000),
+            details=f"No answer within {CHECK_TIMEOUT_SECONDS:g} s",
+        )
+
+
 class HealthChecker:
     def __init__(self):
         self.start_time = time.time()
 
     async def check_relational_db(self) -> ComponentHealth:
-        """Check relational database health."""
+        """The relational database's health, from its engine's record of recent
+        statements and pool use (activity.py). Takes no connection: a check that
+        queued for one behind a jammed pool hung for the pool timeout, and a
+        jammed server could not be told from a dead one."""
         start_time = time.time()
         try:
             from cognee.infrastructure.databases.relational.config import get_relational_config
@@ -51,20 +71,20 @@ class HealthChecker:
 
             config = get_relational_config()
             engine = get_relational_engine()
-
-            try:
-                async with engine.get_async_session() as session:
-                    # This works for both SQLite and PostgreSQL
-                    await session.execute(text("SELECT 1"))
-            finally:
-                await session.close()
+            activity = getattr(engine, "activity", None)
+            if activity is None:
+                status, details = HealthStatus.HEALTHY, "This engine keeps no activity record"
+            else:
+                reading = activity.reading()
+                status = HealthStatus.HEALTHY if reading.healthy else HealthStatus.UNHEALTHY
+                details = reading.details
 
             response_time = int((time.time() - start_time) * 1000)
             return ComponentHealth(
-                status=HealthStatus.HEALTHY,
+                status=status,
                 provider=config.db_provider,
                 response_time_ms=response_time,
-                details="Connection successful",
+                details=details,
             )
         except Exception as e:
             response_time = int((time.time() - start_time) * 1000)
@@ -269,9 +289,9 @@ class HealthChecker:
             ("file_storage", self.check_file_storage()),
         ]
 
-        # Run critical checks
+        # Run critical checks, each within its own time limit
         critical_results = await asyncio.gather(
-            *[check for _, check in critical_checks], return_exceptions=True
+            *[_within_time_limit(check) for _, check in critical_checks], return_exceptions=True
         )
 
         for (name, _), result in zip(critical_checks, critical_results):
