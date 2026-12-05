@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 
 from cognee.infrastructure.engine import DataPoint
-from cognee.tests.utils.environment import requires_test_postgres
+from cognee.tests.utils.environment import TEST_POSTGRES, postgres_url, requires_test_postgres
 
 
 class PayloadPoint(DataPoint):
@@ -118,20 +118,16 @@ async def test_pgvector_update_payload():
     from cognee.infrastructure.databases.vector.pgvector.PGVectorAdapter import PGVectorAdapter
 
     database = f"upd_payload_{uuid4().hex[:8]}"
-    admin = await asyncpg.connect(
-        host="localhost", port=5432, user="cognee", password="cognee", database="postgres"
-    )
+    admin = await asyncpg.connect(**TEST_POSTGRES, database="postgres")
     await admin.execute(f"CREATE DATABASE {database}")
     await admin.close()
-    setup = await asyncpg.connect(
-        host="localhost", port=5432, user="cognee", password="cognee", database=database
-    )
+    setup = await asyncpg.connect(**TEST_POSTGRES, database=database)
     await setup.execute("CREATE EXTENSION IF NOT EXISTS vector")
     await setup.close()
 
     embedder = CountingMockEmbedder()
     engine = PGVectorAdapter(
-        connection_string=f"postgresql+asyncpg://cognee:cognee@localhost:5432/{database}",
+        connection_string=postgres_url(database),
         api_key=None,
         embedding_engine=embedder,
     )
@@ -140,9 +136,7 @@ async def test_pgvector_update_payload():
     finally:
         if hasattr(engine, "engine"):
             await engine.engine.dispose()
-        admin = await asyncpg.connect(
-            host="localhost", port=5432, user="cognee", password="cognee", database="postgres"
-        )
+        admin = await asyncpg.connect(**TEST_POSTGRES, database="postgres")
         await admin.execute(f"DROP DATABASE {database} (FORCE)")
         await admin.close()
 

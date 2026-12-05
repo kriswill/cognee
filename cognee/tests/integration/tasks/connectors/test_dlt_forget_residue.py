@@ -3,9 +3,9 @@
 ``ingestion.empty_resource`` empties the table and clears its resource state, but the merge
 staging copy (``<dataset>_staging.<table>``) and the older ``_dlt_pipeline_state`` rows stay.
 Every test runs on SQLite (one staging file per dataset) and on a real Postgres (schemas
-``<dataset>`` and ``<dataset>_staging``; skipped when none answers on localhost:5432 with
-cognee/cognee). ``_holders`` reads every table of the staging database, decoding the
-base64+zlib state, and reports where a token still lives.
+``<dataset>`` and ``<dataset>_staging``; skipped when the tests' Postgres, ``TEST_POSTGRES``
+in cognee/tests/utils/environment.py, does not answer). ``_holders`` reads every table of the
+staging database, decoding the base64+zlib state, and reports where a token still lives.
 """
 
 import base64
@@ -22,15 +22,11 @@ import cognee
 from cognee.infrastructure.databases.relational import get_relational_config
 from cognee.tasks.ingestion.connectors import onenote_source
 from cognee.tests.unit.tasks.connectors.fake_onenote import Graph
+from cognee.tests.utils.environment import TEST_POSTGRES
 
 DATASET = f"forget_residue_{uuid.uuid4().hex[:8]}"
 SECRET = "Zebracorpsecret"
-PG = {
-    "host": os.environ.get("TEST_POSTGRES_HOST", "localhost"),
-    "port": 5432,
-    "user": "cognee",
-    "password": "cognee",
-}
+PG = TEST_POSTGRES
 
 
 async def _dataset_id() -> uuid.UUID | None:
@@ -97,7 +93,7 @@ async def backend(request, tmp_path, monkeypatch):
         except (OSError, asyncpg.PostgresError) as error:
             if os.environ.get("TEST_POSTGRES_HOST"):
                 raise  # CI provides Postgres: a skip there would hide the half it exists for.
-            pytest.skip(f"no Postgres on localhost:5432 ({type(error).__name__})")
+            pytest.skip(f"no Postgres on {PG['host']}:{PG['port']} ({type(error).__name__})")
         staging_before = await _pg_staging_databases()
         cognee.config.set_relational_db_config(
             {

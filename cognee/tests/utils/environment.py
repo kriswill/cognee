@@ -8,18 +8,30 @@ for checks that take more than an import (a server that accepts a login).
 """
 
 import asyncio
+import os
 from functools import lru_cache
 from importlib.util import find_spec
 
 import pytest
 
+# The PostgreSQL the tests that need one log in to (asyncpg.connect keywords;
+# each caller names its database). The defaults are CI's service; the
+# TEST_POSTGRES_* variables point the tests at another, such as the throwaway
+# server devenv.nix starts. The integration tests already read TEST_POSTGRES_HOST.
 TEST_POSTGRES = {
-    "host": "localhost",
-    "port": 5432,
-    "user": "cognee",
-    "password": "cognee",
-    "database": "postgres",
+    "host": os.environ.get("TEST_POSTGRES_HOST", "localhost"),
+    "port": int(os.environ.get("TEST_POSTGRES_PORT", "5432")),
+    "user": os.environ.get("TEST_POSTGRES_USER", "cognee"),
+    "password": os.environ.get("TEST_POSTGRES_PASSWORD", "cognee"),
 }
+
+
+def postgres_url(database: str) -> str:
+    """An asyncpg SQLAlchemy URL for ``database`` on the tests' PostgreSQL."""
+    pg = TEST_POSTGRES
+    return (
+        f"postgresql+asyncpg://{pg['user']}:{pg['password']}@{pg['host']}:{pg['port']}/{database}"
+    )
 
 
 def _module_available(name: str) -> bool:
@@ -31,7 +43,7 @@ def _module_available(name: str) -> bool:
 
 @lru_cache(maxsize=1)
 def postgres_accepts_test_login() -> bool:
-    """Whether a PostgreSQL on localhost:5432 accepts the tests' cognee/cognee login.
+    """Whether the tests' PostgreSQL (``TEST_POSTGRES``) accepts their login.
 
     A port check alone is not enough: a machine can run its own PostgreSQL there
     (with other roles), and the tests then failed on authentication instead of
@@ -43,7 +55,7 @@ def postgres_accepts_test_login() -> bool:
 
     async def _try() -> bool:
         try:
-            connection = await asyncpg.connect(**TEST_POSTGRES, timeout=2)
+            connection = await asyncpg.connect(**TEST_POSTGRES, database="postgres", timeout=2)
         except (OSError, asyncio.TimeoutError, asyncpg.PostgresError):
             return False
         await connection.close()
@@ -71,9 +83,11 @@ requires_tracing = pytest.mark.skipif(
 
 
 def requires_test_postgres():
-    """A skip unless localhost:5432 accepts the tests' login. A function, so the
+    """A skip unless the tests' PostgreSQL accepts their login. A function, so the
     connection is tried only when a module that needs it is collected."""
+    pg = TEST_POSTGRES
     return pytest.mark.skipif(
         not postgres_accepts_test_login(),
-        reason="no PostgreSQL on localhost:5432 that accepts the test login cognee/cognee",
+        reason=f"no PostgreSQL on {pg['host']}:{pg['port']} that accepts the test login "
+        f"{pg['user']} (set TEST_POSTGRES_HOST, _PORT, _USER, _PASSWORD)",
     )

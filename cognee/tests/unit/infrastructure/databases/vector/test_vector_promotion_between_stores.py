@@ -7,9 +7,9 @@ already paid for. The vector half of that is two adapter calls:
 rows back from the source store, and ``upsert_raw_vectors`` writes them into the
 target store as they are. The embedding engine is called for the original ingest
 only. The same checks run on every in-tree adapter with two stores each, standing
-for two datasets: LanceDB and Turso on temporary files, pgvector against a local
-Postgres when one is listening (``cognee`` / ``cognee`` on 5432, as the other live
-tests assume).
+for two datasets: LanceDB and Turso on temporary files, pgvector against the
+tests' Postgres when it accepts their login (``TEST_POSTGRES`` in
+cognee/tests/utils/environment.py).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from uuid import uuid4
 import pytest
 
 from cognee.infrastructure.engine import DataPoint
-from cognee.tests.utils.environment import requires_test_postgres
+from cognee.tests.utils.environment import TEST_POSTGRES, postgres_url, requires_test_postgres
 
 DIM = 4
 
@@ -228,9 +228,7 @@ async def test_pgvector_promotes_vectors_between_stores():
     from cognee.infrastructure.databases.vector.pgvector.PGVectorAdapter import PGVectorAdapter
 
     async def _admin():
-        return await asyncpg.connect(
-            host="localhost", port=5432, user="cognee", password="cognee", database="postgres"
-        )
+        return await asyncpg.connect(**TEST_POSTGRES, database="postgres")
 
     databases = [f"vector_copy_{uuid4().hex[:8]}" for _ in range(2)]
     admin = await _admin()
@@ -238,16 +236,14 @@ async def test_pgvector_promotes_vectors_between_stores():
         await admin.execute(f"CREATE DATABASE {database}")
     await admin.close()
     for database in databases:
-        setup = await asyncpg.connect(
-            host="localhost", port=5432, user="cognee", password="cognee", database=database
-        )
+        setup = await asyncpg.connect(**TEST_POSTGRES, database=database)
         await setup.execute("CREATE EXTENSION IF NOT EXISTS vector")
         await setup.close()
 
     embedder = CountingEmbedder()
     source, target = (
         PGVectorAdapter(
-            connection_string=f"postgresql+asyncpg://cognee:cognee@localhost:5432/{database}",
+            connection_string=postgres_url(database),
             api_key=None,
             embedding_engine=embedder,
         )
