@@ -9,6 +9,12 @@ import pytest
 
 from cognee.modules.integrations.slack.handle_cognee_ask import _format_answer
 
+# Recording, rating and forgetting an answer embed its session Q&A; these tests are
+# about the records, not vectors. They passed only when an earlier test had left a
+# usable engine behind (otherwise: the keyless fastembed model's download, or an
+# OpenAI engine without a key retrying past the timeout).
+pytestmark = pytest.mark.usefixtures("stand_in_embeddings")
+
 # ── _format_answer ──────────────────────────────────────────────────────────
 #
 # ``@cognee`` asks ``cognee.search(..., verbose=True, include_references=True)``, which
