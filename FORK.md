@@ -50,6 +50,14 @@ state from an earlier run:
 - The variables a developer's `.env` sets (cognee loads `COGNEE_ENV_FILE` or a
   project `.env` when it is imported) are removed again before the tests run.
 
+Tests that need PostgreSQL take it from `TEST_POSTGRES_HOST`, `_PORT`, `_USER`
+and `_PASSWORD` (`cognee/tests/utils/environment.py`; CI's service by
+default), and the live pgvector tests from `TEST_PGVECTOR_URL`. `devenv up -d`
+starts a throwaway PostgreSQL 19 with pgvector on 127.0.0.1:15432, and `devenv
+shell` sets those variables, plus the OpenSSL and `pg_config` a macOS checkout
+needs to load ladybug and build psycopg2 (`devenv.nix`). Its data lives in
+`.devenv/state/postgres`; delete it for a fresh server.
+
 Ladybug 0.22.3's macOS wheel loads its JSON extension at run time, and in
 a fresh home the first graph query downloaded it. The fork commits the
 official macOS arm64 binary at
