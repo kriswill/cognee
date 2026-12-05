@@ -58,6 +58,15 @@ shell` sets those variables, plus the OpenSSL and `pg_config` a macOS checkout
 needs to load ladybug and build psycopg2 (`devenv.nix`). Its data lives in
 `.devenv/state/postgres`; delete it for a fresh server.
 
+The shell also points tiktoken (`TIKTOKEN_CACHE_DIR`) and Hugging Face
+(`HF_HUB_CACHE`) at the encodings and tokenizers the unit tests count tokens
+with, fetched once by Nix and pinned by sha256 (a Hugging Face file also by
+its commit). A tokenizer a new test loads goes into `hfTokenizers` there. The
+offline check runs the suite in `devenv shell` with `HF_HUB_OFFLINE=1`, an
+empty `HOME`, and outbound :443 and :80 denied (on macOS, `sandbox-exec`
+with `(allow default)(deny network-outbound (remote ip "*:443"))(deny
+network-outbound (remote ip "*:80"))`); anything that still downloads fails.
+
 Ladybug 0.22.3's macOS wheel loads its JSON extension at run time, and in
 a fresh home the first graph query downloaded it. The fork commits the
 official macOS arm64 binary at
