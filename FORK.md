@@ -23,11 +23,11 @@ copy of it, so it never conflicts when `custom` moves to a new upstream release.
   marked Latest, with the changes since the previous release (or since the
   upstream tag, for `+custom.1`) as its notes. The same notes go under
   Changelog below.
-- **Package version:** stays upstream's (`1.6.11`). `/health` reports it, and
+- **Package version:** stays upstream's (`1.6.12`). `/health` reports it, and
   the self-hosted dashboard looks up upstream's release notes by it, which a
   local version label would break. The tag and the deployment's pin say which
   fork release is running.
-- **Consumers pin the tag:** `cognee = { git = "https://github.com/kriswill/cognee.git", tag = "v1.6.11+custom.1" }`;
+- **Consumers pin the tag:** `cognee = { git = "https://github.com/kriswill/cognee.git", tag = "v1.6.12+custom.1" }`;
   `uv.lock` records the commit, so a moved tag cannot change a build.
 
 ## Tests
@@ -87,19 +87,54 @@ its `.gitignore` exception and the test's constants together.
    previous release.
 2. Add the release's section to Changelog below and commit it.
 3. Tag and publish:
-   `git tag -a v1.6.11+custom.<n> -m "cognee 1.6.11+custom.<n>"`, push `custom`
+   `git tag -a v1.6.12+custom.<n> -m "cognee 1.6.12+custom.<n>"`, push `custom`
    and the tag, then
-   `gh release create v1.6.11+custom.<n> --latest --title "cognee 1.6.11+custom.<n>" --notes-file <section>`.
+   `gh release create v1.6.12+custom.<n> --latest --title "cognee 1.6.12+custom.<n>" --notes-file <section>`.
 
 ## Moving to a new upstream release
 
 1. `gh repo sync kriswill/cognee -b main`, then fetch upstream's tags.
 2. Start a branch at the new tag and cherry-pick `custom`'s commits onto it,
    dropping any that upstream has taken. Resolve conflicts commit by commit.
+   A clean pick can still leave the Alembic chain with two heads, when a new
+   upstream revision follows the same revision as one of ours. Add a merge
+   revision then; never re-parent ours, or a database already past it skips
+   upstream's.
 3. Run the unit suite as for a release, force-push the result to `custom`,
    and release it as `v<new version>+custom.1`.
 
 ## Changelog
+
+### 1.6.12+custom.1
+
+Based on upstream `v1.6.12`. It carries every change of `1.6.11+custom.2`
+(below), rebuilt on the new tag; upstream had taken none of them.
+
+Moving to 1.6.12.
+- Upstream's `dc20c253a525` (the refresh-token table) and the fork's
+  `7a3c9e2f4b61` (a dataset's ontology) both follow `3cb1c5e71f26`, which
+  left the chain with two heads. Merge revision `225e8c8eb410` joins them,
+  so `upgrade head` applies whichever a database lacks: one on
+  `1.6.11+custom.2` gets the refresh-token table, one on `1.6.12` the
+  ontology columns (`bb85c3c20`).
+- The token check's `load_token_user` now sits beside upstream's
+  `password_fingerprint`, which access and refresh tokens share. Refresh
+  tokens read their user in sessions of their own, so a request still holds
+  at most one pooled connection.
+
+Tests.
+- The PostgreSQL the tests use is configurable (`TEST_POSTGRES_HOST`,
+  `_PORT`, `_USER`, `_PASSWORD`); the two unit pgvector tests and the dlt
+  integration test no longer hardcode localhost:5432 (`ee37ee5f9`).
+  `devenv.nix` starts a throwaway PostgreSQL 19 with pgvector for them and
+  for the live pgvector integration tests (`d63a82502`).
+- The unit suite runs offline on a machine that never downloaded a
+  tokenizer. 436 tests had fetched tiktoken's cl100k_base or a Hugging Face
+  tokenizer; mini's earlier offline runs passed only because its temp
+  directory held the tiktoken file. `devenv shell` now supplies them, fetched
+  once by Nix and pinned by sha256 (`be0de0629`), and the Slack answer tests,
+  which embed only incidentally, use the stand-in embedding engine
+  (`ec75173d8`).
 
 ### 1.6.11+custom.2
 
