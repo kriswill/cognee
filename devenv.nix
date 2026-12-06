@@ -95,7 +95,7 @@ in
     # Seeded by enterShell with hfTokenizers.
     HF_HUB_CACHE = "${config.devenv.state}/huggingface/hub";
   }
-  // lib.optionalAttrs pkgs.stdenv.isDarwin {
+  // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
     # ladybug's macOS wheel loads OpenSSL 3 from Homebrew's /opt/homebrew/opt/openssl@3;
     # psycopg2's build links it too.
     DYLD_FALLBACK_LIBRARY_PATH = "${pkgs.openssl.out}/lib";
