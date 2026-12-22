@@ -259,7 +259,7 @@ dev = [
     "instructor>=1.9.1,<1.15.3",
     # The Azure Blob Storage unit tests and type checks import adlfs and azure-core.
     "cognee[azure]",
-    "pytest>=7.4.0,<8",
+    "pytest>=7.4.0,<10",
     "pytest-cov>=6.1.1,<7.0.0",
     "pytest-asyncio>=0.21.1,<0.22",
     "pytest-timeout>=2.3.1,<3",
