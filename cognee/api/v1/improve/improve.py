@@ -58,6 +58,7 @@ from cognee.modules.improve import (
 )
 from cognee.modules.improve.result import LEGACY_CUSTOM_TASKS_STAGE_NAME
 from cognee.modules.improve.stages import LegacyCustomTasksStage
+from cognee.modules.improve.tickets import issue_ticket
 from cognee.modules.migrations.startup import run_migrations_and_block
 from cognee.modules.observability import (
     COGNEE_DATASET_NAME,
@@ -65,7 +66,6 @@ from cognee.modules.observability import (
     COGNEE_SESSION_ID,
     new_span,
 )
-from cognee.modules.improve.tickets import issue_ticket
 from cognee.modules.operations import finish_operation, record_operation, scrub_error_message
 from cognee.modules.pipelines.exceptions import AfterRunHookError
 from cognee.modules.pipelines.layers.resolve_authorized_user_datasets import (

@@ -199,6 +199,7 @@ class ExclusiveResourceBusyError(RuntimeError):
     that has not finished closing, or another creator opening it. Nothing was
     opened and no reservation was released; the caller may retry."""
 
+
 # Strong refs for creations running off the loop. They belong to the cache,
 # not to the requester: cancelling the requester must not abandon a worker
 # that is half-way through opening the database.
