@@ -23,11 +23,11 @@ copy of it, so it never conflicts when `custom` moves to a new upstream release.
   marked Latest, with the changes since the previous release (or since the
   upstream tag, for `+custom.1`) as its notes. The same notes go under
   Changelog below.
-- **Package version:** stays upstream's (`1.6.12`). `/health` reports it, and
+- **Package version:** stays upstream's (`1.6.18`). `/health` reports it, and
   the self-hosted dashboard looks up upstream's release notes by it, which a
   local version label would break. The tag and the deployment's pin say which
   fork release is running.
-- **Consumers pin the tag:** `cognee = { git = "https://github.com/kriswill/cognee.git", tag = "v1.6.12+custom.1" }`;
+- **Consumers pin the tag:** `cognee = { git = "https://github.com/kriswill/cognee.git", tag = "v1.6.18+custom.1" }`;
   `uv.lock` records the commit, so a moved tag cannot change a build.
 
 ## Tests
@@ -87,9 +87,9 @@ its `.gitignore` exception and the test's constants together.
    previous release.
 2. Add the release's section to Changelog below and commit it.
 3. Tag and publish:
-   `git tag -a v1.6.12+custom.<n> -m "cognee 1.6.12+custom.<n>"`, push `custom`
+   `git tag -a v1.6.18+custom.<n> -m "cognee 1.6.18+custom.<n>"`, push `custom`
    and the tag, then
-   `gh release create v1.6.12+custom.<n> --latest --title "cognee 1.6.12+custom.<n>" --notes-file <section>`.
+   `gh release create v1.6.18+custom.<n> --latest --title "cognee 1.6.18+custom.<n>" --notes-file <section>`.
 
 ## Moving to a new upstream release
 
@@ -104,6 +104,35 @@ its `.gitignore` exception and the test's constants together.
    and release it as `v<new version>+custom.1`.
 
 ## Changelog
+
+### 1.6.18+custom.1
+
+Based on upstream `v1.6.18`. It carries every change of `1.6.12+custom.1`
+(below), rebuilt on the new tag. Upstream had taken none of them whole.
+
+Moving to 1.6.18.
+- Upstream's `a9c1e3f5b7d2` and `5c66d4335e22` (the memory revision store and
+  its withdrawals, 1.6.17) follow `dc20c253a525`, as the fork's merge
+  `225e8c8eb410` does. Merge revision `8f2b6d1c94ae` joins the two heads, so
+  a database on `1.6.12+custom.1` gets the new tables.
+- Upstream now has a per-item `importance_weight` in ingestion, and adding an
+  item again sets its weight again (#5341). The fork keeps only the HTTP side,
+  the `importance_weight` key of a part's `external_metadata`, and follows
+  that rule: it used to keep the weight an item was first added with.
+- Upstream moved the memory-only forget into `delete_data_memory`, which
+  checks `delete` itself. The fork's exception, a key replacing a document it
+  added, passes through it; every other caller is still checked.
+- Upstream records a remember's add and cognify runs as started before the
+  work begins. A background remember cancelled before its first step left them
+  open, so the dataset read as processing until a restart; the fork closes
+  them where it writes that remember's record.
+- Upstream's early return for a close whose event loop is gone counts as
+  "owner gone" in the fork's one-writer wait. It never applies to Ladybug
+  workers, which close on threads of their own.
+
+Build.
+- `devenv.nix` uses `stdenv.hostPlatform.isDarwin` for the deprecated
+  `stdenv.isDarwin`.
 
 ### 1.6.12+custom.1
 
