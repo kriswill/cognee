@@ -15,7 +15,11 @@ import pytest
 
 from cognee.modules.operations.usage_accumulator import get_active_operation_usage
 
-pytestmark = pytest.mark.usefixtures("stub_dataset_context", "stub_session_dataset")
+# Users and datasets here are stand-ins that exist in no database, so entering a
+# dataset's context, resolving it and reserving its runs are stubbed.
+pytestmark = pytest.mark.usefixtures(
+    "stub_dataset_context", "stub_session_dataset", "stub_run_reservation"
+)
 
 remember_module = importlib.import_module("cognee.api.v1.remember.remember")
 record_module = importlib.import_module("cognee.modules.operations.record_operation")
@@ -44,7 +48,11 @@ def rows(monkeypatch):
 def _cognify_returning(status):
     async def fake_cognify(*args, **kwargs):
         get_active_operation_usage().add(120, 30)
-        return {uuid4(): SimpleNamespace(status=status, pipeline_run_id=uuid4(), dataset_id=uuid4(), payload=None)}
+        return {
+            uuid4(): SimpleNamespace(
+                status=status, pipeline_run_id=uuid4(), dataset_id=uuid4(), payload=None
+            )
+        }
 
     return fake_cognify
 
@@ -110,6 +118,31 @@ async def test_a_run_cancelled_before_it_starts_still_gets_its_row(monkeypatch, 
         await result._task
     for _ in range(3):
         await asyncio.sleep(0)
+    assert rows == [("remember", "failed", "CancelledError", 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_cancelled_before_it_starts_closes_its_reserved_runs(monkeypatch, rows):
+    """The add and cognify runs are recorded as started before the task runs. One that
+    never took its first step left them open, and the dataset read as processing
+    until the server restarted."""
+    closed = []
+
+    async def fail_unstarted(reserved_runs, error):
+        closed.append((len(reserved_runs), type(error).__name__))
+
+    monkeypatch.setattr(remember_module, "fail_unstarted_runs", fail_unstarted)
+
+    async def fake_cognify(*args, **kwargs):  # never reached
+        raise AssertionError
+
+    result = await _remember(monkeypatch, fake_cognify)
+    result._task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await result._task
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert closed == [(2, "CancelledError")]
     assert rows == [("remember", "failed", "CancelledError", 0)]
 
 

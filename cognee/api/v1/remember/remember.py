@@ -2761,13 +2761,19 @@ async def _remember_inner(
                 finally:
                     await _close(error)
 
+            async def _close_never_started() -> None:
+                error = asyncio.CancelledError()
+                try:
+                    await fail_unstarted_runs(reserved_runs, error)
+                finally:
+                    await _close(error)
+
             def _close_unstarted(task: asyncio.Task) -> None:
-                # A task cancelled before its first step never runs its finally,
-                # and with the close deferred the run would have no row at all.
+                # A task cancelled before its first step never runs its finally:
+                # with the close deferred the run would have no row at all, and the
+                # runs reserved above would read as started until a restart.
                 if task.cancelled() and not closed:
-                    register_background_task(
-                        asyncio.create_task(_close(asyncio.CancelledError()))
-                    )
+                    register_background_task(asyncio.create_task(_close_never_started()))
 
             task = asyncio.create_task(_remember_background())
             task.add_done_callback(_close_unstarted)
